@@ -558,12 +558,12 @@ mod tests {
     #[test]
     fn original_photo_url_sets_name_orig() {
         assert_eq!(
-            original_photo_url("https://pbs.twimg.com/media/AbC.jpg"),
-            "https://pbs.twimg.com/media/AbC.jpg?name=orig"
+            original_photo_url("https://media.example.invalid/media/AbC.jpg"),
+            "https://media.example.invalid/media/AbC.jpg?name=orig"
         );
         assert_eq!(
-            original_photo_url("https://pbs.twimg.com/media/AbC?format=png&name=small"),
-            "https://pbs.twimg.com/media/AbC?format=png&name=orig"
+            original_photo_url("https://media.example.invalid/media/AbC?format=png&name=small"),
+            "https://media.example.invalid/media/AbC?format=png&name=orig"
         );
     }
 
@@ -571,17 +571,17 @@ mod tests {
     fn parses_liked_tweets_page() {
         let body = r#"{
           "data": [
-            {"id": "1", "text": "two pics", "created_at": "2026-11-01T00:00:00.000Z",
+            {"id": "test-1", "text": "two pics", "created_at": "2026-11-01T00:00:00.000Z",
              "author_id": "u1", "attachments": {"media_keys": ["3_a", "3_b"]}},
-            {"id": "2", "text": "a video", "author_id": "u2",
+            {"id": "test-2", "text": "a video", "author_id": "u2",
              "attachments": {"media_keys": ["7_v"]}},
-            {"id": "3", "text": "text only", "author_id": "u1"}
+            {"id": "test-3", "text": "text only", "author_id": "u1"}
           ],
           "includes": {
             "media": [
-              {"media_key": "3_a", "type": "photo", "url": "https://pbs.twimg.com/media/A.jpg"},
-              {"media_key": "3_b", "type": "photo", "url": "https://pbs.twimg.com/media/B.png"},
-              {"media_key": "7_v", "type": "video", "preview_image_url": "https://pbs.twimg.com/v.jpg"}
+              {"media_key": "3_a", "type": "photo", "url": "https://media.example.invalid/media/A.jpg"},
+              {"media_key": "3_b", "type": "photo", "url": "https://media.example.invalid/media/B.png"},
+              {"media_key": "7_v", "type": "video", "preview_image_url": "https://media.example.invalid/v.jpg"}
             ],
             "users": [{"id": "u1", "name": "Artist", "username": "artist"}]
           },
@@ -593,20 +593,20 @@ mod tests {
         assert_eq!(page.posts.len(), 3);
         let first = &page.posts[0];
         assert_eq!(first.source_type, "x");
-        assert_eq!(first.source_post_url, "https://x.com/artist/status/1");
+        assert_eq!(first.source_post_url, "https://x.com/artist/status/test-1");
         assert_eq!(first.author_url.as_deref(), Some("https://x.com/artist"));
         assert_eq!(first.author_name.as_deref(), Some("Artist"));
         assert_eq!(first.posted_at.as_deref(), Some("2026-11-01T00:00:00.000Z"));
         assert_eq!(
             first.image_urls,
             [
-                "https://pbs.twimg.com/media/A.jpg?name=orig",
-                "https://pbs.twimg.com/media/B.png?name=orig"
+                "https://media.example.invalid/media/A.jpg?name=orig",
+                "https://media.example.invalid/media/B.png?name=orig"
             ]
         );
         assert!(page.posts[1].image_urls.is_empty(), "videos are skipped");
         // author missing from includes still gives a working URL
-        assert_eq!(page.posts[1].source_post_url, "https://x.com/i/status/2");
+        assert_eq!(page.posts[1].source_post_url, "https://x.com/i/status/test-2");
         assert!(page.posts[2].image_urls.is_empty());
     }
 

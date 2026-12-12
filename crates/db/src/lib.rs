@@ -53,8 +53,43 @@ pub struct PostRow {
     pub title: Option<String>,
     pub caption: Option<String>,
     pub uploaded_at: Option<String>,
+    #[sqlx(try_from = "StoredJson")]
     pub raw_json: Option<String>,
     pub created_at: String,
+}
+
+// SQLite accepts both legacy JSON text and compressed blobs in the same column.
+#[derive(sqlx::Type)]
+#[sqlx(transparent)]
+struct StoredJson(Option<Vec<u8>>);
+
+impl TryFrom<StoredJson> for Option<String> {
+    type Error = std::io::Error;
+
+    fn try_from(value: StoredJson) -> std::io::Result<Self> {
+        use std::io::Read;
+
+        let Some(bytes) = value.0 else {
+            return Ok(None);
+        };
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut json = String::new();
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_string(&mut json)?;
+            Ok(Some(json))
+        } else {
+            String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
+    }
+}
+
+fn compress_json(json: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(json.as_bytes())?;
+    encoder.finish()
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
@@ -350,7 +385,7 @@ impl Db {
             None => None,
         };
 
-        sqlx::query(
+        let query = sqlx::query(
             "INSERT INTO post (source_type, source_post_id, source_post_url, author_id, title, caption, uploaded_at, raw_json)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(source_type, source_post_id) DO UPDATE SET
@@ -367,10 +402,20 @@ impl Db {
         .bind(author_id)
         .bind(post.title)
         .bind(post.caption)
-        .bind(post.uploaded_at)
-        .bind(post.raw_json)
-        .execute(&self.pool)
-        .await?;
+        .bind(post.uploaded_at);
+
+        let query = match post.raw_json {
+            Some(json) => {
+                let compressed = compress_json(json)?;
+                if compressed.len() < json.len() {
+                    query.bind(compressed)
+                } else {
+                    query.bind(json)
+                }
+            }
+            None => query.bind(None::<&str>),
+        };
+        query.execute(&self.pool).await?;
 
         self.get_post_by_source(post.source_type, post.source_post_id)
             .await?
@@ -573,6 +618,23 @@ impl Db {
 
         tx.commit().await?;
         Ok(Some(ClaimedImageUpload { asset, job }))
+    }
+
+    /// Undo `claim_image_asset_upload_with_filename` after the upload failed:
+    /// remove the image and its tag job so the next import claims it again.
+    /// Without this a failed upload left a row whose sha256 made every later
+    /// import skip the image as a duplicate, so it was never uploaded.
+    pub async fn release_image_asset_claim(&self, image_id: i64) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM tag_job WHERE image_id = ?",
+            "DELETE FROM image_tag WHERE image_id = ?",
+            "DELETE FROM image_asset WHERE id = ?",
+        ] {
+            sqlx::query(sql).bind(image_id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn list_image_assets(&self, page: i64, per_page: i64) -> Result<Vec<ImageAssetRow>> {
@@ -920,6 +982,47 @@ mod tests {
         ids
     }
 
+    #[tokio::test]
+    async fn post_metadata_round_trips_compressed_legacy_and_null() {
+        let db = temp_db("metadata").await;
+        let id = post(&db, "42").await;
+        assert_eq!(db.get_post_by_id(id).await.unwrap().unwrap().raw_json, None);
+
+        let raw = serde_json::json!({
+            "tags": vec!["猫"; 100]
+        }).to_string();
+        sqlx::query("UPDATE post SET raw_json = ? WHERE id = ?")
+            .bind(&raw)
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let legacy = db.get_post_by_id(id).await.unwrap().unwrap();
+        assert_eq!(legacy.raw_json.as_ref(), Some(&raw));
+
+        let updated = db.insert_post(
+            &GalleryImportPostArgs {
+                source_type: "pixiv",
+                source_post_id: "42",
+                source_post_url: "https://example.invalid",
+                uploaded_at: None,
+                title: None,
+                caption: None,
+                raw_json: Some(&raw),
+            },
+            None,
+        ).await.unwrap();
+        assert_eq!(updated.id, id);
+        assert_eq!(updated.raw_json.as_ref(), Some(&raw));
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT raw_json FROM post WHERE id = ?")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert!(stored.len() < raw.len());
+        assert_eq!(db.get_post_by_id(id).await.unwrap().unwrap().raw_json, Some(raw));
+    }
+
     async fn post(db: &Db, id: &str) -> i64 {
         db.insert_post(
             &GalleryImportPostArgs {
@@ -988,6 +1091,26 @@ mod tests {
         let ids = |rows: Vec<ImageAssetRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(ids(db.list_post_images(a, &[], &[]).await.unwrap()), [a0, a1, _a2]);
         assert_eq!(ids(db.list_post_images(a, &["1girl".into()], &[]).await.unwrap()), [a0, a1]);
+    }
+
+    #[tokio::test]
+    async fn released_claim_can_be_claimed_again() {
+        let db = temp_db("release").await;
+        let claim = |db: &Db| {
+            let db = db.clone();
+            async move {
+                db.claim_image_asset_upload_with_filename(None, "sha-x", "k/x", None, None, None, None, "image/png", None)
+                    .await
+                    .unwrap()
+            }
+        };
+        let first = claim(&db).await.expect("first claim");
+        assert!(claim(&db).await.is_none(), "same sha256 is a duplicate while claimed");
+
+        db.release_image_asset_claim(first.asset.id).await.unwrap();
+        assert!(db.get_image_asset_by_id(first.asset.id).await.unwrap().is_none());
+        assert!(db.get_pending_tag_jobs(10).await.unwrap().is_empty());
+        assert!(claim(&db).await.is_some(), "released image can be claimed again");
     }
 
     #[tokio::test]
