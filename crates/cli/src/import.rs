@@ -177,8 +177,8 @@ mod tests {
         ImportPost {
             source_type: "pixiv".into(),
             source_post_id: "1".into(),
-            source_post_url: "https://www.pixiv.net/artworks/1".into(),
-            raw_json: Some(r#"{"rating":"General","x_restrict":0}"#.into()),
+            source_post_url: "https://example.invalid/artworks/1".into(),
+            raw_json: Some(r#"{"tags":["sky"]}"#.into()),
             author: Some(ImportAuthor {
                 source_author_id: "9".into(),
                 name: Some("artist".into()),

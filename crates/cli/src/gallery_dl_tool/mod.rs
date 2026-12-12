@@ -285,8 +285,7 @@ mod tests {
 
     fn kwdict(id: u64) -> Value {
         json!({"category": "pixiv", "id": id, "filename": format!("{id}-abc_p0"),
-               "rating": "General", "x_restrict": 0,
-               "hash": "abc", "extension": "png", "url": format!("https://i.pximg.net/{id}_p0.png")})
+               "hash": "abc", "extension": "png", "url": format!("https://images.example.invalid/{id}_p0.png")})
     }
 
     #[test]
@@ -316,8 +315,8 @@ mod tests {
         std::fs::write(dir.join("1_p0.png"), b"img").unwrap();
         let dump = json!([
             [2, {"category": "pixiv", "id": 1}],
-            [3, "https://i.pximg.net/1_p0.png", kwdict(1)],
-            [3, "https://i.pximg.net/9_p0.png", kwdict(9)] // not downloaded
+            [3, "https://images.example.invalid/1_p0.png", kwdict(1)],
+            [3, "https://images.example.invalid/9_p0.png", kwdict(9)] // not downloaded
         ]);
         let mut summary = Summary::default();
         let items = items_from_dump(&dir, &dump.to_string(), &mut summary).unwrap();

@@ -289,14 +289,14 @@ mod tests {
                 .map(|id| SourcePost {
                     source_type: "fake".into(),
                     source_post_id: id.to_string(),
-                    source_post_url: format!("https://fake/{id}"),
+                    source_post_url: format!("https://example.invalid/{id}"),
                     liked_at: None,
                     posted_at: None,
                     caption: None,
                     author_name: None,
                     author_source_id: None,
                     author_url: None,
-                    image_urls: vec![format!("https://fake/{id}.jpg")],
+                    image_urls: vec![format!("https://example.invalid/{id}.jpg")],
                     raw_json: None,
                 })
                 .collect();
@@ -320,7 +320,7 @@ mod tests {
             &GalleryImportPostArgs {
                 source_type: "fake",
                 source_post_id: id,
-                source_post_url: "https://fake/known",
+                source_post_url: "https://example.invalid/known",
                 uploaded_at: None,
                 title: None,
                 caption: None,

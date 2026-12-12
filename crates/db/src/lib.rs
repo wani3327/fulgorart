@@ -989,7 +989,7 @@ mod tests {
         assert_eq!(db.get_post_by_id(id).await.unwrap().unwrap().raw_json, None);
 
         let raw = serde_json::json!({
-            "rating": "General", "x_restrict": 0, "tags": vec!["猫"; 100]
+            "tags": vec!["猫"; 100]
         }).to_string();
         sqlx::query("UPDATE post SET raw_json = ? WHERE id = ?")
             .bind(&raw)

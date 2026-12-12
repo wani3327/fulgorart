@@ -143,18 +143,18 @@ mod tests {
     use serde_json::json;
 
     fn pixiv() -> Value {
-        // trimmed from a real gallery-dl 1.32.8 pixiv bookmark sidecar
+        // Synthetic Pixiv bookmark sidecar in gallery-dl format.
         json!({
-            "category": "pixiv", "subcategory": "favorite", "id": 138605452, "num": 0,
+            "category": "pixiv", "subcategory": "favorite", "id": 0, "num": 0,
             "title": "猫", "caption": "猫猫", "date": "2025-12-14 12:11:03",
-            "filename": "138605452-0ce329b0f12d7125d2ed6cbffbf60772_p0",
-            "hash": "0ce329b0f12d7125d2ed6cbffbf60772", "extension": "png",
-            "url": "https://i.pximg.net/img-original/img/2025/12/14/21/11/03/138605452_p0.png",
+            "filename": "0-0123456789abcdef0123456789abcdef_p0",
+            "hash": "0123456789abcdef0123456789abcdef", "extension": "png",
+            "url": "https://images.example.invalid/0_p0.png",
             "tags": ["猫", "オリジナル"], "x_restrict": 0, "rating": "General",
             "sanity_level": 2, "illust_ai_type": 1, "type": "illust",
             "total_view": 1234, "is_tag_full_lock": false,
             "user": {"id": 42, "name": "artist", "account": "acct",
-                     "profile_image_urls": {"medium": "https://i.pximg.net/u.png"}}
+                     "profile_image_urls": {"medium": "https://images.example.invalid/u.png"}}
         })
     }
 
@@ -163,15 +163,15 @@ mod tests {
         let entry = parse(&pixiv()).unwrap();
         let post = &entry.post;
         assert_eq!(post.source_type, "pixiv");
-        assert_eq!(post.source_post_id, "138605452");
-        assert_eq!(post.source_post_url, "https://www.pixiv.net/artworks/138605452");
+        assert_eq!(post.source_post_id, "0");
+        assert_eq!(post.source_post_url, "https://www.pixiv.net/artworks/0");
         assert_eq!(post.posted_at.as_deref(), Some("2025-12-14 12:11:03"));
         assert_eq!(post.caption.as_deref(), Some("猫猫"));
         let author = post.author.as_ref().unwrap();
         assert_eq!(author.source_author_id, "42");
         assert_eq!(author.url.as_deref(), Some("https://www.pixiv.net/users/42"));
-        assert_eq!(author.profile_url.as_deref(), Some("https://i.pximg.net/u.png"));
-        assert!(entry.source_url.unwrap().ends_with("138605452_p0.png"));
+        assert_eq!(author.profile_url.as_deref(), Some("https://images.example.invalid/u.png"));
+        assert!(entry.source_url.unwrap().ends_with("0_p0.png"));
         let raw: Value = serde_json::from_str(post.raw_json.as_deref().unwrap()).unwrap();
         assert_eq!(raw["tags"][1], "オリジナル");
         assert!(raw.get("total_view").is_none(), "noisy fields aren't kept");
@@ -184,10 +184,10 @@ mod tests {
         for k in ["title", "caption", "date", "user", "tags", "rating"] {
             obj.remove(k);
         }
-        obj.insert("id".into(), json!("138605452")); // string instead of number
+        obj.insert("id".into(), json!("0")); // string instead of number
         obj.insert("brand_new_field".into(), json!({"x": 1}));
         let entry = parse(&kw).unwrap();
-        assert_eq!(entry.post.source_post_id, "138605452");
+        assert_eq!(entry.post.source_post_id, "0");
         assert!(entry.post.author.is_none());
         assert!(entry.post.title.is_none());
     }
@@ -202,11 +202,11 @@ mod tests {
     #[test]
     fn generic_sites_get_best_effort_fields() {
         let entry = parse(&json!({
-            "category": "fanbox", "id": "12296970", "creatorId": "shimo3620",
-            "title": "post", "user": {"userId": "777", "name": "shimo"}
+            "category": "fanbox", "id": "test-post", "creatorId": "test-creator",
+            "title": "post", "user": {"userId": "777", "name": "test-user"}
         }))
         .unwrap();
-        assert_eq!(entry.post.source_post_url, "https://www.fanbox.cc/@shimo3620/posts/12296970");
+        assert_eq!(entry.post.source_post_url, "https://www.fanbox.cc/@test-creator/posts/test-post");
         assert_eq!(entry.post.author.unwrap().source_author_id, "777");
 
         let other = parse(&json!({"category": "somesite", "id": 5})).unwrap();
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn disk_stem_drops_pixiv_hash() {
-        assert_eq!(disk_stem(&pixiv()).as_deref(), Some("138605452_p0"));
+        assert_eq!(disk_stem(&pixiv()).as_deref(), Some("0_p0"));
         assert_eq!(disk_stem(&json!({"filename": "a-b_p1", "hash": ""})).as_deref(), Some("a-b_p1"));
     }
 }
