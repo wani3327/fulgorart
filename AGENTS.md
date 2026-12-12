@@ -1,6 +1,6 @@
 # fulgorart
 
-Claude Code previously worked on this project. Multiple agents may share this checkout. Check `git status` before editing and before committing. Preserve other agents’ work and stage only your own changes.
+Multiple agents may share this checkout. Check `git status` before editing and before committing. Preserve other agents’ work and stage only your own changes.
 
 ## Shared project memory
 
