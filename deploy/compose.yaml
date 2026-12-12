@@ -1,6 +1,5 @@
-# Reference compose file for a fulgorart host (hoshiyomi runs this from
-# ~/fulgorart). `docker compose up -d` starts only the web UI; `cli` and `gdl`
-# are one-off tools (profile "tools"), run with `docker compose run --rm ...`.
+# Start the web UI with `docker compose up -d`. Run the optional CLI and
+# downloader with `docker compose run --rm cli ...` or `docker compose run --rm gdl ...`.
 services:
   web:
     image: jibago/fulgorart-web

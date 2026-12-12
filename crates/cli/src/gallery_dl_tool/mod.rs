@@ -285,6 +285,7 @@ mod tests {
 
     fn kwdict(id: u64) -> Value {
         json!({"category": "pixiv", "id": id, "filename": format!("{id}-abc_p0"),
+               "rating": "General", "x_restrict": 0,
                "hash": "abc", "extension": "png", "url": format!("https://i.pximg.net/{id}_p0.png")})
     }
 

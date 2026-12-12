@@ -178,6 +178,7 @@ mod tests {
             source_type: "pixiv".into(),
             source_post_id: "1".into(),
             source_post_url: "https://www.pixiv.net/artworks/1".into(),
+            raw_json: Some(r#"{"rating":"General","x_restrict":0}"#.into()),
             author: Some(ImportAuthor {
                 source_author_id: "9".into(),
                 name: Some("artist".into()),
@@ -201,6 +202,8 @@ mod tests {
         let first = import_image(&db, &store, &post(), image(png(4, 3))).await.unwrap();
         let ImportOutcome::Uploaded { image_id, .. } = first else { panic!("{first:?}") };
         let asset = db.get_image_asset_by_id(image_id).await.unwrap().unwrap();
+        let saved = db.get_post_by_id(asset.post_id.unwrap()).await.unwrap().unwrap();
+        assert_eq!(saved.raw_json, post().raw_json);
         assert_eq!((asset.width, asset.height, asset.content_type.as_str()), (Some(4), Some(3), "image/png"));
         assert_eq!(db.get_pending_tag_jobs(10).await.unwrap().len(), 1, "queued for tagging");
 
