@@ -4,3 +4,4 @@ target/
 data/
 lost+found/
 *.swp
+gha-creds-*.json
