@@ -41,6 +41,33 @@
     <button type="button" id="add-tag-button">Add</button>
     </div>
   </section>
+  <section class="image-panel">
+    <h2 class="section-title"><a href="/review">Review tags</a></h2>
+    {% if suggestions %}
+      {% include "review_controls.html" %}
+    {% else %}<span class="muted">No pending suggestions.</span>{% endif %}
+  </section>
+  <section class="image-panel">
+    <h2 class="section-title"><a href="/review?references=true">Character references</a></h2>
+    {% if reference %}
+      <div class="controls">
+        <strong>{{ reference }}</strong>
+        <button type="button" id="withdraw">Remove reference</button>
+      </div>
+      <p class="muted">Removing this reference keeps the tag. Remove the tag above to correct the name.</p>
+    {% else %}
+      <p class="muted">Choose an image with only one character. Registering confirms the tag and uses this image for matching on the next desktop scan.</p>
+      <form id="reference-form" class="controls">
+        <input name="character" list="character-names" aria-label="Character name" placeholder="character_(series)" required maxlength="256"/>
+        <datalist id="character-names">
+          {% for tag in tags if tag.character %}<option value="{{ tag.name }}"></option>{% endfor %}
+          {% for suggestion in suggestions if suggestion.category == "character" %}<option value="{{ suggestion.name }}"></option>{% endfor %}
+        </datalist>
+        <button>Register reference</button>
+      </form>
+    {% endif %}
+  </section>
+  <script src="/review.js"></script>
   <script>
   const imageId = document.body.dataset.imageId;
   const addTagButton = document.getElementById('add-tag-button');

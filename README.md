@@ -15,6 +15,10 @@ A personal art collection manager that grabs liked images from SNS, stores them 
 | `crates/web` | Axum web UI and REST API |
 | `crates/cli` | Primary orchestration CLI with tool-style subcommands |
 
+## Optional desktop recognition
+
+[Set up the desktop worker](worker/README.md) to map Pixiv tags, run PixAI v1.0 alongside WD14 and match character references with CCIP. The web UI has a **Review tags** queue and per-image reference controls. Models and cached vectors stay on your desktop.
+
 ## Common environment variables
 
 ### Shared DB / storage

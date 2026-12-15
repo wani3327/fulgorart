@@ -31,3 +31,8 @@ nohup.out
 
 # Local agent memories and handoffs
 /.agents/
+
+# Desktop worker
+__pycache__/
+/worker/models/
+/worker/aliases.json

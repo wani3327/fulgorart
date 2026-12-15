@@ -1,3 +1,5 @@
+pub mod recognition;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -730,27 +732,15 @@ impl Db {
     // ---- Tag ----
 
     pub async fn insert_tag(&self, name: &str, category: Option<&str>) -> Result<TagRow> {
-        let result = sqlx::query(
+        Ok(sqlx::query_as(
             "INSERT INTO tag (name, category) VALUES (?, ?)
-             ON CONFLICT(name) DO UPDATE SET category = COALESCE(excluded.category, tag.category)",
+             ON CONFLICT(name) DO UPDATE SET category = COALESCE(excluded.category, tag.category)
+             RETURNING *",
         )
         .bind(name)
         .bind(category)
-        .execute(&self.pool)
-        .await?;
-
-        let id = result.last_insert_rowid();
-        if id == 0 {
-            self.get_tag_by_name(name)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Tag not found after insert"))
-        } else {
-            sqlx::query_as::<_, TagRow>("SELECT * FROM tag WHERE id = ?")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(Into::into)
-        }
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn get_or_create_tag(&self, name: &str, category: Option<&str>) -> Result<TagRow> {
@@ -808,51 +798,6 @@ impl Db {
     }
 
     // ---- ImageTag ----
-
-    pub async fn insert_image_tag(
-        &self,
-        image_id: i64,
-        tag_id: i64,
-        source: &str,
-        score: Option<f64>,
-    ) -> Result<ImageTagRow> {
-        let result = sqlx::query(
-            "INSERT INTO image_tag (image_id, tag_id, source, score) VALUES (?, ?, ?, ?)
-             ON CONFLICT(image_id, tag_id) DO UPDATE SET source = excluded.source, score = excluded.score"
-        )
-        .bind(image_id)
-        .bind(tag_id)
-        .bind(source)
-        .bind(score)
-        .execute(&self.pool)
-        .await?;
-
-        let id = result.last_insert_rowid();
-        let row = if id == 0 {
-            sqlx::query_as::<_, ImageTagRow>(
-                "SELECT * FROM image_tag WHERE image_id = ? AND tag_id = ?",
-            )
-            .bind(image_id)
-            .bind(tag_id)
-            .fetch_one(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, ImageTagRow>("SELECT * FROM image_tag WHERE id = ?")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?
-        };
-        Ok(row)
-    }
-
-    pub async fn delete_image_tag(&self, image_id: i64, tag_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM image_tag WHERE image_id = ? AND tag_id = ?")
-            .bind(image_id)
-            .bind(tag_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
 
     pub async fn get_image_tags(&self, image_id: i64) -> Result<Vec<TagRow>> {
         let rows = sqlx::query_as::<_, TagRow>(
