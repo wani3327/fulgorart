@@ -1,5 +1,6 @@
 mod api;
 mod index;
+mod recognition;
 
 use std::{
     collections::HashMap,
@@ -119,39 +120,41 @@ async fn check_auth(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
     next: Next,
-) -> Result<Response, StatusCode> {
-    if let Some(expected_password) = &state.config.password {
-        let auth_header = req
+) -> Response {
+    if let Some(expected) = &state.config.password {
+        let credentials = req
             .headers()
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok());
-
-        match auth_header {
-            Some(header) if header.starts_with("Basic ") => {
-                let encoded = &header[6..];
-                let decoded = base64::engine::general_purpose::STANDARD
+            .get(header::AUTHORIZATION)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.strip_prefix("Basic "))
+            .and_then(|encoded| {
+                base64::engine::general_purpose::STANDARD
                     .decode(encoded)
-                    .map_err(|_| StatusCode::UNAUTHORIZED)?;
-                let credentials =
-                    String::from_utf8(decoded).map_err(|_| StatusCode::UNAUTHORIZED)?;
-                let mut parts = credentials.splitn(2, ':');
-                let _user = parts.next().unwrap_or("");
-                let pass = parts.next().unwrap_or("");
-                if pass == expected_password {
-                    return Ok(next.run(req).await);
-                }
-                Err(StatusCode::UNAUTHORIZED)
-            }
-            _ => Err(StatusCode::UNAUTHORIZED),
+                    .ok()
+            })
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let password = credentials
+            .as_deref()
+            .and_then(|value| value.split_once(':'))
+            .map(|(_, pass)| pass);
+        if password != Some(expected.as_str()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    header::WWW_AUTHENTICATE,
+                    r#"Basic realm="FulgorArt", charset="UTF-8""#,
+                )],
+            )
+                .into_response();
         }
-    } else {
-        Ok(next.run(req).await)
     }
+    next.run(req).await
 }
 
 #[derive(Clone, Debug, Serialize)]
 struct TagView {
     id: i64,
+    character: bool,
     name: String,
 }
 
@@ -175,8 +178,31 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
             AutoEscape::None
         }
     });
+    let controls;
+    if matches!(name, "image.html" | "review.html") {
+        controls = tokio::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/templates/review_controls.html"
+        ))
+        .await
+        .map_err(|e| {
+            Error::new(ErrorKind::InvalidOperation, "Missing review controls").with_source(e)
+        })?;
+        environment.add_template("review_controls.html", &controls)?;
+    }
     environment.add_template(name, &source)?;
     environment.get_template(name)?.render(context)
+}
+
+async fn review_script() -> Result<impl IntoResponse, StatusCode> {
+    let script =
+        tokio::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/review.js"))
+            .await
+            .map_err(recognition::internal)?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        script,
+    ))
 }
 
 async fn get_stylesheet() -> Result<impl IntoResponse, StatusCode> {
@@ -226,10 +252,21 @@ async fn get_image_page(
     }
 
     let tags = state.db.get_image_tags(id).await.unwrap_or_default();
+    let suggestions = state
+        .db
+        .suggestions(id)
+        .await
+        .map_err(recognition::internal)?;
+    let reference = state
+        .db
+        .reference(id)
+        .await
+        .map_err(recognition::internal)?;
     let rendered_tags = tags
         .into_iter()
         .map(|tag| TagView {
             id: tag.id,
+            character: tag.category.as_deref() == Some("character"),
             name: tag.name,
         })
         .collect::<Vec<_>>();
@@ -242,6 +279,8 @@ async fn get_image_page(
                 url,
                 tags => rendered_tags,
                 siblings,
+                suggestions,
+                reference,
             },
         )
         .await
@@ -278,6 +317,22 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/index/cards", get(index::get_index_cards))
         .route("/api/posts/:post_id/cards", get(index::get_post_cards))
         .route("/image/:id", get(get_image_page))
+        .route("/review.js", get(review_script))
+        .route("/review", get(recognition::review))
+        .route(
+            "/api/images/:id/reference",
+            post(recognition::set_reference).delete(recognition::remove_reference),
+        )
+        .route(
+            "/api/images/:id/suggestions/:tag",
+            post(recognition::decide),
+        )
+        .route("/api/worker/images", get(recognition::manifest))
+        .route(
+            "/api/worker/images/:id/original",
+            get(recognition::original),
+        )
+        .route("/api/worker/images/:id/results", post(recognition::results))
         .route("/api/images", get(api::list_images))
         .route("/api/images/:id", get(api::get_image))
         .route("/api/images/:id/tags", post(api::add_tag))
@@ -300,7 +355,7 @@ mod tests {
     use super::*;
 
     async fn test_state() -> AppState {
-        let db_path = std::env::temp_dir().join(format!("fulgorart-web-test-{}.db", std::process::id()));
+        let db_path = FsPath::new(":memory:");
         let storage = R2Client::new(&R2Config {
             bucket: "bucket".into(),
             endpoint: "https://example.invalid".into(),
@@ -310,9 +365,12 @@ mod tests {
         .await
         .unwrap();
         AppState {
-            db: Db::connect(&db_path).await.unwrap(),
+            db: Db::connect(db_path).await.unwrap(),
             storage,
-            config: WebConfig { password: None, port: 0 },
+            config: WebConfig {
+                password: None,
+                port: 0,
+            },
             presigned_urls: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -338,6 +396,36 @@ mod tests {
 
         assert_ne!(url, "stale");
         let cached = state.presigned_urls.read().await;
-        assert_eq!(cached.get("key").map(|c| c.url.as_str()), Some(url.as_str()));
+        assert_eq!(
+            cached.get("key").map(|c| c.url.as_str()),
+            Some(url.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_manifest_requires_an_enabled_password() {
+        let state = test_state().await;
+        let response = recognition::manifest(
+            State(state),
+            axum::extract::Query(recognition::Page::default()),
+        )
+        .await;
+        assert!(matches!(response, Err(StatusCode::FORBIDDEN)));
+    }
+
+    #[tokio::test]
+    async fn review_groups_matching_sources_and_escapes_names() {
+        let suggestions = ["pixiv", "ccip"].map(|source| {
+            context! {
+                tag_id => 8, name => "<mika>", source, score => Some(0.95),
+            }
+        });
+        let items = [context! { card => context!{ id => 42, url => "/image" }, suggestions }];
+        let html = render_template("review.html", context! {items, references => false})
+            .await
+            .unwrap();
+        assert!(html.contains("&lt;mika&gt;"));
+        assert!(html.contains("ccip") && html.contains("pixiv"));
+        assert_eq!(html.matches("data-choice=\"accept\"").count(), 1);
     }
 }
