@@ -445,15 +445,23 @@ impl Db {
         Ok(row)
     }
 
-    /// Serialize CLI uploads across processes sharing this SQLite volume.
+    /// Identical content must serialize across workers and processes. Use the
+    /// first digest byte to bound the number of lock files to 256 per DB.
     /// A crash releases the OS lock even if the uploading row survives.
-    pub fn lock_upload(&self) -> Result<std::fs::File> {
+    pub async fn lock_upload(&self, bucket: u8) -> Result<std::fs::File> {
         let path = self.pool.connect_options().as_ref().clone().get_filename();
         let mut name = path.as_os_str().to_owned();
-        name.push(".upload.lock");
+        name.push(format!(".upload-{bucket:02x}.lock"));
         let file = std::fs::OpenOptions::new().create(true).append(true).open(name)?;
-        file.try_lock()?;
-        Ok(file)
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
     }
 
     pub async fn interrupted_upload(&self, sha256: &str) -> Result<Option<ClaimedImageUpload>> {

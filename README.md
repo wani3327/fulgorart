@@ -173,10 +173,14 @@ gallery-dl (fulgorart-gdl) ──▶ gdl/staging: x.png + x.png.json ──▶ c
 
 After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
 again even if the download archive skips those files. It processes one image
-at a time to limit memory use. If the SHA-256 matches an `uploading` row, it
+at a time by default to limit memory use. For parallel uploads, set
+`GDL_CONCURRENCY=2` in `ingest.env` or run `cli gallery-dl --concurrency 2 /staging`.
+The previous concurrency limit was 8. Each worker can use hundreds of MiB.
+
+If the SHA-256 matches an `uploading` row, it
 rewrites the original and thumbnail at the existing keys before queuing the
-job. Keep the staged image and metadata until this succeeds. A file lock
-beside SQLite prevents concurrent CLI uploads. Upgrade all importers sharing
+job. Keep the staged image and metadata until this succeeds. File locks
+beside SQLite serialize uploads with the same SHA-256 prefix. Upgrade all importers sharing
 that database before relying on the lock.
 
 The metadata reader only needs `category` and `id`; everything else is optional

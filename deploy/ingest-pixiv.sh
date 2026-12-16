@@ -11,6 +11,7 @@
 # Settings come from the environment or ./ingest.env:
 #   PIXIV_BOOKMARKS_URL  e.g. https://www.pixiv.net/users/<id>/bookmarks/artworks
 #   GDL_ABORT_AFTER      default 20
+#   GDL_CONCURRENCY      simultaneous imports, default 1
 #   GDL_ARCHIVE          archive file name under gdl/state, default pixiv.arc
 set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -34,7 +35,7 @@ docker compose run --rm -T gdl \
   || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
 
 step import
-docker compose run --rm -T cli gallery-dl --remove-imported /staging \
+docker compose run --rm -T cli gallery-dl --concurrency "${GDL_CONCURRENCY:-1}" --remove-imported /staging \
   || { echo "some files were not imported; they are still in gdl/staging"; status=1; }
 
 step tag

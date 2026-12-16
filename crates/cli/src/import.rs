@@ -83,7 +83,8 @@ pub(crate) async fn import_image(
         .map(|format| format.to_mime_type())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    let sha256 = hex::encode(sha2::Sha256::digest(&image.data));
+    let digest = sha2::Sha256::digest(&image.data);
+    let sha256 = hex::encode(digest);
     let key = R2Client::canonical_key_base(&post.source_type, &image.filename);
 
     let author = post.author.as_ref().map(|a| GalleryImportAuthorArgs {
@@ -92,7 +93,7 @@ pub(crate) async fn import_image(
         url: a.url.as_deref(),
         profile_url: a.profile_url.as_deref(),
     });
-    let _lock = db.lock_upload().context("Could not acquire the database upload lock")?;
+    let _lock = db.lock_upload(digest[0]).await.context("Could not acquire the database upload lock")?;
     let claimed = db
         .claim_gallery_image_upload(
             &GalleryImportPostArgs {
@@ -225,13 +226,17 @@ mod tests {
         let (db, store) = (temp_db("resume").await, FakeStore::default());
         let data = png(8, 8);
         let sha = hex::encode(sha2::Sha256::digest(&data));
-        let lock = db.lock_upload().unwrap();
+        let bucket = sha2::Sha256::digest(&data)[0];
+        let lock = db.lock_upload(bucket).await.unwrap();
         let claim = db
             .claim_image_asset_upload_with_filename(
                 None, &sha, "original-key", None, None, None, None, "image/png", None,
             )
             .await.unwrap().unwrap();
-        assert!(import_image(&db, &store, &post(), image(data.clone())).await.is_err());
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            import_image(&db, &store, &post(), image(data.clone())),
+        ).await.is_err());
         assert!(store.uploads.lock().unwrap().is_empty());
         drop(lock);
 

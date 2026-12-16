@@ -8,7 +8,9 @@ mod metadata;
 
 use std::collections::HashMap;
 use std::io::{self, Read as _};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
@@ -33,6 +35,9 @@ pub struct Args {
     /// duplicate, so only files that need attention stay in the directory
     #[arg(long)]
     pub remove_imported: bool,
+    /// Maximum simultaneous image imports. Each worker holds a decoded image in memory.
+    #[arg(long, default_value = "1")]
+    pub concurrency: NonZeroUsize,
 }
 
 /// One file to import and what its metadata says.
@@ -69,11 +74,33 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
         }
     };
 
-    // A single decoded image plus its thumbnail can consume hundreds of MiB.
-    for item in items {
-        let result = import_file(db, r2, &item).await;
+    import_items(db, Arc::new(r2.clone()), items, args.concurrency, args.remove_imported, &mut summary).await
+}
+
+async fn import_items(
+    db: &Db,
+    store: Arc<dyn ImageStore>,
+    items: Vec<WorkItem>,
+    concurrency: NonZeroUsize,
+    remove_imported: bool,
+    summary: &mut Summary,
+) -> Result<()> {
+    let mut items = items.into_iter();
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        while tasks.len() < concurrency.get() {
+            let Some(item) = items.next() else { break };
+            let db = db.clone();
+            let store = Arc::clone(&store);
+            tasks.spawn(async move {
+                let result = import_file(&db, store.as_ref(), &item).await;
+                (item, result)
+            });
+        }
+        let Some(joined) = tasks.join_next().await else { break };
+        let (item, result) = joined.context("import task panicked")?;
         let path = item.path;
-        if args.remove_imported
+        if remove_imported
             && matches!(result, Ok(ImportOutcome::Uploaded { .. } | ImportOutcome::Duplicate { .. }))
         {
             remove_file(&path);
@@ -273,6 +300,46 @@ mod tests {
     fn kwdict(id: u64) -> Value {
         json!({"category": "pixiv", "id": id, "filename": format!("{id}-abc_p0"),
                "hash": "abc", "extension": "png", "url": format!("https://images.example.invalid/{id}_p0.png")})
+    }
+
+    #[test]
+    fn concurrency_defaults_to_one_and_rejects_zero() {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from(["cli", "gallery-dl", "dir"]).unwrap();
+        let crate::Commands::GalleryDl(args) = cli.command else { panic!() };
+        assert_eq!(args.concurrency.get(), 1);
+        assert!(crate::Cli::try_parse_from(["cli", "gallery-dl", "--concurrency", "0", "dir"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn uploads_overlap_and_duplicates_only_upload_once() {
+        struct Store(tokio::sync::Barrier);
+
+        #[async_trait::async_trait]
+        impl ImageStore for Store {
+            async fn upload_with_thumbnail(&self, _: &str, _: Vec<u8>, _: &str) -> Result<()> {
+                // Neither upload can finish until both distinct images reach storage.
+                self.0.wait().await;
+                Ok(())
+            }
+        }
+
+        let dir = temp_dir("parallel");
+        for (id, width) in [(1, 4), (2, 5), (3, 4), (4, 4)] {
+            image::RgbImage::new(width, 3).save(dir.join(format!("{id}.png"))).unwrap();
+            std::fs::write(dir.join(format!("{id}.png.json")), kwdict(id).to_string()).unwrap();
+        }
+        let mut summary = Summary::default();
+        let items = items_from_sidecars(&dir, &mut summary).unwrap();
+        let db = Db::connect(&dir.join("test.db")).await.unwrap();
+        let store = Arc::new(Store(tokio::sync::Barrier::new(2)));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            import_items(&db, store, items, NonZeroUsize::new(2).unwrap(), true, &mut summary),
+        ).await.unwrap().unwrap();
+        assert_eq!((summary.uploaded, summary.duplicates), (2, 2));
+        assert_eq!(db.get_pending_tag_jobs(10).await.unwrap().len(), 2);
+        assert!(!dir.join("4.png.json").exists());
     }
 
     #[test]
