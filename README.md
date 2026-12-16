@@ -171,6 +171,14 @@ gallery-dl (fulgorart-gdl) ──▶ gdl/staging: x.png + x.png.json ──▶ c
    image's DB row is released, so the next run retries it.
 3. **tag**: `cli remote-tagger`.
 
+After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
+again even if the download archive skips those files. It processes one image
+at a time to limit memory use. If the SHA-256 matches an `uploading` row, it
+rewrites the original and thumbnail at the existing keys before queuing the
+job. Keep the staged image and metadata until this succeeds. A file lock
+beside SQLite prevents concurrent CLI uploads. Upgrade all importers sharing
+that database before relying on the lock.
+
 The metadata reader only needs `category` and `id`; everything else is optional
 and unknown fields are ignored, so gallery-dl updates don't break imports.
 Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.

@@ -92,6 +92,7 @@ pub(crate) async fn import_image(
         url: a.url.as_deref(),
         profile_url: a.profile_url.as_deref(),
     });
+    let _lock = db.lock_upload().context("Could not acquire the database upload lock")?;
     let claimed = db
         .claim_gallery_image_upload(
             &GalleryImportPostArgs {
@@ -117,9 +118,16 @@ pub(crate) async fn import_image(
         )
         .await?;
 
-    let Some(claimed) = claimed.claimed_upload else {
-        return Ok(ImportOutcome::Duplicate { sha256 });
+    // Replay both PUTs at the original keys after an interrupted upload.
+    // Only completed duplicates are safe for staging cleanup.
+    let claimed = match claimed.claimed_upload {
+        Some(new) => new,
+        None => match db.interrupted_upload(&sha256).await? {
+            Some(previous) => previous,
+            None => return Ok(ImportOutcome::Duplicate { sha256 }),
+        },
     };
+    let key = claimed.asset.s3_key_base.clone();
 
     match store.upload_with_thumbnail(&key, image.data, &content_type).await {
         Ok(()) => {
@@ -210,6 +218,30 @@ mod tests {
         let again = import_image(&db, &store, &post(), image(png(4, 3))).await.unwrap();
         assert!(matches!(again, ImportOutcome::Duplicate { .. }), "{again:?}");
         assert_eq!(store.uploads.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn interrupted_upload_resumes_after_lock_is_released() {
+        let (db, store) = (temp_db("resume").await, FakeStore::default());
+        let data = png(8, 8);
+        let sha = hex::encode(sha2::Sha256::digest(&data));
+        let lock = db.lock_upload().unwrap();
+        let claim = db
+            .claim_image_asset_upload_with_filename(
+                None, &sha, "original-key", None, None, None, None, "image/png", None,
+            )
+            .await.unwrap().unwrap();
+        assert!(import_image(&db, &store, &post(), image(data.clone())).await.is_err());
+        assert!(store.uploads.lock().unwrap().is_empty());
+        drop(lock);
+
+        let result = import_image(&db, &store, &post(), image(data)).await.unwrap();
+        assert_eq!(result, ImportOutcome::Uploaded {
+            image_id: claim.asset.id,
+            key: "original-key".into(),
+        });
+        assert_eq!(*store.uploads.lock().unwrap(), ["original-key"]);
+        assert_eq!(db.get_pending_tag_jobs(10).await.unwrap()[0].id, claim.job.id);
     }
 
     #[tokio::test]

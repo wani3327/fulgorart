@@ -445,6 +445,30 @@ impl Db {
         Ok(row)
     }
 
+    /// Serialize CLI uploads across processes sharing this SQLite volume.
+    /// A crash releases the OS lock even if the uploading row survives.
+    pub fn lock_upload(&self) -> Result<std::fs::File> {
+        let path = self.pool.connect_options().as_ref().clone().get_filename();
+        let mut name = path.as_os_str().to_owned();
+        name.push(".upload.lock");
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(name)?;
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    pub async fn interrupted_upload(&self, sha256: &str) -> Result<Option<ClaimedImageUpload>> {
+        let Some(asset) = self.get_image_asset_by_sha256(sha256).await? else {
+            anyhow::bail!("Duplicate image disappeared during import");
+        };
+        let job = sqlx::query_as::<_, TagJobRow>(
+            "SELECT * FROM tag_job WHERE image_id = ? AND status = 'uploading'",
+        )
+        .bind(asset.id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(job.map(|job| ClaimedImageUpload { asset, job }))
+    }
+
     pub async fn claim_gallery_image_upload(
         &self,
         post: &GalleryImportPostArgs<'_>,

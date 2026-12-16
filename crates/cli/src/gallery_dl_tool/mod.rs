@@ -9,19 +9,15 @@ mod metadata;
 use std::collections::HashMap;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
 use fulgorart_db::Db;
 use fulgorart_storage::R2Client;
 use serde_json::Value;
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
 
 use crate::import::{self, ImageStore, ImportImage, ImportOutcome};
 
-const MAX_CONCURRENT_UPLOADS: usize = 8;
 /// Extensions imported as images; anything else (zip, mp4, ...) is skipped.
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
 
@@ -73,27 +69,18 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
         }
     };
 
-    let store: Arc<dyn ImageStore> = Arc::new(r2.clone());
-    let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_UPLOADS));
-    let mut tasks = JoinSet::new();
+    // A single decoded image plus its thumbnail can consume hundreds of MiB.
     for item in items {
-        let permit = slots.clone().acquire_owned().await?;
-        let (db, store, remove) = (db.clone(), store.clone(), args.remove_imported);
-        tasks.spawn(async move {
-            let _permit = permit;
-            let result = import_file(&db, store.as_ref(), &item).await;
-            if remove && matches!(result, Ok(ImportOutcome::Uploaded { .. } | ImportOutcome::Duplicate { .. })) {
-                remove_file(&item.path);
-                if let Some(sidecar) = &item.sidecar {
-                    remove_file(sidecar);
-                }
+        let result = import_file(db, r2, &item).await;
+        let path = item.path;
+        if args.remove_imported
+            && matches!(result, Ok(ImportOutcome::Uploaded { .. } | ImportOutcome::Duplicate { .. }))
+        {
+            remove_file(&path);
+            if let Some(sidecar) = item.sidecar {
+                remove_file(&sidecar);
             }
-            (item.path, result)
-        });
-    }
-
-    while let Some(joined) = tasks.join_next().await {
-        let (path, result) = joined.context("import task panicked")?;
+        }
         match result {
             Ok(ImportOutcome::Uploaded { image_id, key }) => {
                 summary.uploaded += 1;
