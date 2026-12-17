@@ -31,3 +31,15 @@ nohup.out
 
 # Local agent memories and handoffs
 /.agents/
+
+# Local settings, crawler credentials, and staging data
+/config/
+/deploy/config/
+/deploy/gdl/state/
+/deploy/gdl/staging/
+/deploy/gdl/cache/
+ingest.env
+secrets.env
+gallery-dl.json
+!/deploy/config.example/secrets.env
+!/deploy/config.example/gallery-dl.json

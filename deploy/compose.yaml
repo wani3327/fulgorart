@@ -4,22 +4,38 @@ services:
   web:
     image: jibago/fulgorart-web
     restart: unless-stopped
-    env_file:
-      - .env
     ports:
       - "127.0.0.1:3000:3000" # reached through `tailscale serve`, not the internet
     volumes:
       - data:/data
+      - &settings
+        type: bind
+        source: ./config/config.toml
+        target: /app/config/config.toml
+        read_only: true
+        bind: { create_host_path: false }
+      - &secrets
+        type: bind
+        source: ./config/secrets.env
+        target: /app/config/secrets.env
+        read_only: true
+        bind: { create_host_path: false }
 
   # docker compose run --rm cli <subcommand> ...
   cli:
     image: jibago/fulgorart-cli
     entrypoint: cli
+    environment:
+      - PIXIV_BOOKMARKS_URL
+      - GDL_ARCHIVE
+      - GDL_ABORT_AFTER
+      - GDL_CONCURRENCY
+      - FULGORART_REMOTE_BATCH_SIZE
     profiles: ["tools"]
-    env_file:
-      - .env
     volumes:
       - data:/data
+      - *settings
+      - *secrets
       - ./gdl/staging:/staging # gallery-dl downloads, imported by `cli gallery-dl`
 
   # docker compose run --rm gdl <gallery-dl args> ...
@@ -28,7 +44,11 @@ services:
     profiles: ["tools"]
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
-      - ${HOME}/.config/gallery-dl:/config/gallery-dl:ro # tokens/cookies; never baked into the image
+      - type: bind
+        source: ./config/gallery-dl.json
+        target: /config/gallery-dl/config.json
+        read_only: true
+        bind: { create_host_path: false }
       - ./gdl/cache:/cache # gallery-dl's refreshed tokens
       - ./gdl/state:/state # download archives (what's already been downloaded)
       - ./gdl/staging:/staging # downloads waiting to be imported

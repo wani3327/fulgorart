@@ -36,7 +36,7 @@ pub struct Args {
     #[arg(long)]
     pub remove_imported: bool,
     /// Maximum simultaneous image imports. Each worker holds a decoded image in memory.
-    #[arg(long, default_value = "1")]
+    #[arg(long, env = "GDL_CONCURRENCY", default_value = "1")]
     pub concurrency: NonZeroUsize,
 }
 

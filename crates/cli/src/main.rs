@@ -18,8 +18,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Register a local image into DB + storage and queue tagging
-    // UploadTool(upload_tool::Args),
+    /// Print the Pixiv download settings used by ingest-pixiv.sh, one per line
+    PixivConfig,
     /// Process uploaded tag jobs with the local WD14 tagger
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
@@ -40,10 +40,13 @@ async fn connect_r2() -> Result<R2Client> {
     R2Client::new(&r2_config).await
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+fn main() -> Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
 
+#[tokio::main]
+async fn run_app() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
@@ -52,11 +55,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        // Commands::UploadTool(args) => {
-        //     let db = connect_db().await?;
-        //     let r2 = connect_r2().await?;
-        //     upload_tool::run(args, &db, &r2).await?;
-        // }
+        Commands::PixivConfig => print_pixiv_config()?,
         Commands::TaggerTool(args) => {
             let db = connect_db().await?;
             let r2 = connect_r2().await?;
@@ -75,5 +74,27 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+// Use a fixed list of fields. Never emit the entire configuration to the shell.
+fn print_pixiv_config() -> Result<()> {
+    use anyhow::{ensure, Context};
+    use std::env;
+    let url = env::var("PIXIV_BOOKMARKS_URL").context("Set ingest.pixiv.bookmarks_url")?;
+    ensure!(
+        url.starts_with("https://") && !url.contains(['\n', '\r']),
+        "Invalid Pixiv bookmarks URL"
+    );
+    let archive = env::var("GDL_ARCHIVE").unwrap_or_else(|_| "pixiv.arc".into());
+    ensure!(
+        !matches!(archive.as_str(), "" | "." | "..") && !archive.contains(['/', '\n', '\r']),
+        "Expected an archive filename inside gdl/state"
+    );
+    let abort_after = env::var("GDL_ABORT_AFTER")
+        .unwrap_or_else(|_| "20".into())
+        .parse::<std::num::NonZeroU32>()
+        .context("Invalid GDL_ABORT_AFTER")?;
+    println!("{url}\n{archive}\n{abort_after}");
     Ok(())
 }

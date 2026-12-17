@@ -11,10 +11,13 @@ fn output_dir_from_args(default_output_dir: &str) -> PathBuf {
     PathBuf::from(default_output_dir)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+fn main() -> Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
 
+#[tokio::main]
+async fn run_app() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

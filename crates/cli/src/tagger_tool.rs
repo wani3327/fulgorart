@@ -9,7 +9,7 @@ use fulgorart_tagger::{TagPrediction, Wd14Tagger};
 #[derive(Debug, Clone, ClapArgs)]
 pub struct Args {
     /// Number of pending jobs to process per fetch
-    #[arg(long, default_value_t = 20)]
+    #[arg(long, env = "TAGGER_BATCH_SIZE", default_value_t = 20)]
     pub batch_size: i64,
 }
 

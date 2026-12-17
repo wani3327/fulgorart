@@ -35,8 +35,11 @@ struct WebConfig {
 impl WebConfig {
     fn from_env() -> Self {
         Self {
-            password: std::env::var("FULGORART_PASSWORD").ok(),
-            port: std::env::var("FULGORART_PORT")
+            password: std::env::var("FULGORART_WEB_PASSWORD")
+                .or_else(|_| std::env::var("FULGORART_PASSWORD"))
+                .ok(),
+            port: std::env::var("FULGORART_WEB_PORT")
+                .or_else(|_| std::env::var("FULGORART_PORT"))
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(3000),
@@ -266,9 +269,13 @@ async fn get_image_page(
     ))
 }
 
+fn main() -> anyhow::Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
+async fn run_app() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

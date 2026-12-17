@@ -13,14 +13,14 @@ fulgorart-storage = { path = "../storage" }
 fulgorart-tagger = { path = "../tagger" }
 fulgorart-ingestor = { path = "../ingestor" }
 async-trait = { workspace = true }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-dotenvy = { workspace = true }
+fulgorart-core = { path = "../core" }
 sha2 = "0.10"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
@@ -31,3 +31,6 @@ google-cloud-logging-v2 = "1.12.0"
 google-cloud-longrunning = "1.14.0"
 google-cloud-wkt = "1.10.0"
 csv = "1"
+
+[dev-dependencies]
+tempfile = "3"

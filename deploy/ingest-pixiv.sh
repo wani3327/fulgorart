@@ -8,23 +8,31 @@
 #      R2 upload, tag job) and removes it from staging; problem files stay
 #   3. tag:      `cli remote-tagger` tags whatever is queued
 # Run from the compose directory (or anywhere: it cd's next to itself).
-# Settings come from the environment or ./ingest.env:
-#   PIXIV_BOOKMARKS_URL  e.g. https://www.pixiv.net/users/<id>/bookmarks/artworks
-#   GDL_ABORT_AFTER      default 20
-#   GDL_CONCURRENCY      simultaneous imports, default 1
-#   GDL_ARCHIVE          archive file name under gdl/state, default pixiv.arc
+# The CLI resolves config/config.toml and environment overrides for both stages.
 set -uo pipefail
-cd "$(dirname "$(readlink -f "$0")")"
-[ -f ingest.env ] && . ./ingest.env
-: "${PIXIV_BOOKMARKS_URL:?set PIXIV_BOOKMARKS_URL (e.g. in ./ingest.env)}"
-ABORT_AFTER="${GDL_ABORT_AFTER:-20}"
-ARCHIVE="${GDL_ARCHIVE:-pixiv.arc}"
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
 # one run at a time (e.g. a timer firing while a manual run is going)
-exec 9>"${TMPDIR:-/tmp}/fulgorart-ingest.lock"
+exec 9>"${TMPDIR:-/tmp}/fulgorart-ingest.lock" || exit 1
 flock -n 9 || { echo "another ingest is already running"; exit 0; }
 
-mkdir -p gdl/state gdl/staging gdl/cache
+mkdir -p gdl/state gdl/staging gdl/cache || exit 1
+if [[ -f config/config.toml ]]; then
+  settings=$(docker compose run --rm -T cli pixiv-config) || exit 1
+  mapfile -t fields <<< "$settings"
+  [[ ${#fields[@]} == 3 ]] || { echo "Unexpected pixiv-config output" >&2; exit 1; }
+  PIXIV_BOOKMARKS_URL=${fields[0]}
+  ARCHIVE=${fields[1]}
+  ABORT_AFTER=${fields[2]}
+  import_args=()
+else
+  # Legacy hosts still using the old Compose file.
+  [ -f ingest.env ] && . ./ingest.env
+  : "${PIXIV_BOOKMARKS_URL:?set PIXIV_BOOKMARKS_URL}"
+  ARCHIVE="${GDL_ARCHIVE:-pixiv.arc}"
+  ABORT_AFTER="${GDL_ABORT_AFTER:-20}"
+  import_args=(--concurrency "${GDL_CONCURRENCY:-1}")
+fi
 status=0
 step() { echo "== $1 $(date -u +%FT%TZ)"; }
 
@@ -35,7 +43,7 @@ docker compose run --rm -T gdl \
   || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
 
 step import
-docker compose run --rm -T cli gallery-dl --concurrency "${GDL_CONCURRENCY:-1}" --remove-imported /staging \
+docker compose run --rm -T cli gallery-dl "${import_args[@]}" --remove-imported /staging \
   || { echo "some files were not imported; they are still in gdl/staging"; status=1; }
 
 step tag

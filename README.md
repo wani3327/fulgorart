@@ -6,7 +6,7 @@ A personal art collection manager that grabs liked images from SNS, stores them 
 
 | Crate | Responsibility |
 |---|---|
-| `crates/core` | Shared enums and small cross-crate types |
+| `crates/core` | Shared configuration loader and domain types |
 | `crates/db` | SQLite access layer and DB config |
 | `crates/storage` | Cloudflare R2 / S3 client and R2 config |
 | `crates/ingestor` | Independent image-grabber app; lib returns liked images as bytes, bin saves them to a directory |
@@ -15,31 +15,82 @@ A personal art collection manager that grabs liked images from SNS, stores them 
 | `crates/web` | Axum web UI and REST API |
 | `crates/cli` | Primary orchestration CLI with tool-style subcommands |
 
-## Common environment variables
+## Configuration
 
-### Shared DB / storage
+Keep these files in `config/` next to `compose.yaml`. For native runs, use
+`./config` under the working directory or set `FULGORART_CONFIG_DIR`.
 
-```env
-FULGORART_DB_PATH=./data/fulgorart.db
-FULGORART_R2_BUCKET=my-bucket
-FULGORART_R2_ENDPOINT=https://<account_id>.r2.cloudflarestorage.com
-FULGORART_R2_ACCESS_KEY_ID=...
-FULGORART_R2_SECRET_ACCESS_KEY=...
+| File | Contents | Compose services |
+|---|---|---|
+| [config.toml](deploy/config.example/config.toml) | Web port, SQLite path, R2 location, crawler options, WD14 settings and Cloud Run job | web, cli |
+| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys and optional native source credentials | web, cli |
+| [gallery-dl.json](deploy/config.example/gallery-dl.json) | Native gallery-dl settings, refresh token and cookies | gdl only |
+
+Compose mounts each file read-only. Keep the actual files out of Git. The
+database stays on the existing `data` volume at `/data/fulgorart.db`. For
+local Cargo runs change `database.path` to a writable local path such as
+`./data/fulgorart.db`. If you change `web.port`, match the container port
+in the Compose port mapping. Recreate the web container after editing its
+configuration with `docker compose up -d --force-recreate web`.
+
+### New installation
+
+From the directory containing the deployment files, run the following commands.
+
+```bash
+umask 077
+cp -RT --no-clobber config.example config
+chmod 700 config
+chmod 600 config/{config.toml,secrets.env,gallery-dl.json}
 ```
 
-### Ingestor / CLI source credentials
+Replace the placeholders in all three files. For the Pixiv pipeline, set
+`ingest.pixiv.bookmarks_url` and the three `tagger.cloud_run` fields. To use
+an existing gallery-dl login, copy your native JSON file to
+`config/gallery-dl.json`. The downloader runs as UID 1000 by default. Set
+its Compose `user` to the file owner's UID and GID if different.
 
-```env
-PIXIV_ACCESS_TOKEN=...
-PIXIV_USER_ID=...                # optional; auto-resolved when omitted
+### Migrate an existing installation
 
-# X (Twitter): OAuth 2.0 app from the X developer portal (user authentication on,
-# type "Native App" or "Web App", callback URL = FULGORART_X_REDIRECT_URI)
-FULGORART_X_CLIENT_ID=...
-FULGORART_X_CLIENT_SECRET=...    # only for confidential (Web App) clients
-FULGORART_X_REDIRECT_URI=http://127.0.0.1:8765/callback   # default
-FULGORART_X_TOKEN_PATH=...       # default: x-token.json next to FULGORART_DB_PATH
+Use the new CLI and web images together with the matching Compose file and
+script. Back up local Compose customizations and preserve your existing
+volume, port bindings and downloader UID/GID. Run the migration in the
+directory containing the old `.env` and optional `ingest.env` before
+switching over. It requires Python 3.11+ and reads the current user's
+`~/.config/gallery-dl/config.json`.
+
+```bash
+python3 migrate-config.py
+# Review config/ privately, then install the updated deployment files and images.
+docker compose --profile tools config --quiet
+docker compose run --rm -T cli pixiv-config
 ```
+
+The helper accepts single-line literal settings and retains unrecognized
+environment assignments in `secrets.env`. It leaves the originals intact
+and refuses to overwrite an existing `config/`. Archive old env files outside
+the Compose directory after verification so Compose won't load stale overrides.
+Keep any host-specific Compose interpolation variables in the host environment.
+
+### Overrides
+
+CLI flags take priority over the process environment, then `secrets.env`,
+then TOML, then built-in defaults. Without either new application file, native
+binaries still read legacy `.env`. The script also supports `ingest.env`
+with the legacy Compose layout. Both `FULGORART_WEB_PASSWORD` and the older
+`FULGORART_PASSWORD` enable Basic Auth. The same aliases work for
+`FULGORART_WEB_PORT` and `FULGORART_PORT`.
+
+- `ingest.concurrency` controls simultaneous gallery imports. Start at 1 on small hosts.
+- `tagger.batch_size` controls Cloud Run batches. `tagger.local_batch_size`
+  controls local inference. Both accept `--batch-size` on the respective command.
+- Explicit WD14 thresholds apply to local inference and are passed to the
+  Cloud Run job for each execution. Configure the job's own R2 access and
+  model paths separately.
+- The X adapter uses `FULGORART_X_CLIENT_ID` and optionally
+  `FULGORART_X_CLIENT_SECRET` for confidential clients. Match your OAuth
+  callback to `ingest.x.redirect_uri`. The token defaults to `x-token.json`
+  beside the CLI database.
 
 ### Ingest liked posts (`cli ingestor <service>`)
 
@@ -52,36 +103,6 @@ cli ingestor x --max-pages 0 --full   # first full backfill / fill gaps (X bills
 
 In Docker: `docker compose run --rm cli ingestor x login`. Images go to R2 with
 thumbnails and get queued for tagging, like `gallery-dl` imports.
-
-### CLI tagger-tool
-
-```env
-TAGGER_BATCH_SIZE=20
-```
-
-### CLI remote-tagger (future)
-
-```env
-GCP_PROJECT_ID=my-project
-GCP_REGION=asia-northeast1
-CLOUD_RUN_JOB_NAME=fulgorart-tagger
-```
-
-### Tagger model paths
-
-```env
-WD14_MODEL_PATH=./models/wd14-convnext.onnx
-WD14_LABELS_PATH=./models/selected_tags.csv
-WD14_GENERAL_THRESHOLD=0.35
-WD14_CHARACTER_THRESHOLD=0.75
-```
-
-### Web UI
-
-```env
-FULGORART_PASSWORD=mysecret      # optional HTTP Basic Auth
-FULGORART_PORT=3000
-```
 
 ## Build and validate
 
@@ -186,8 +207,8 @@ gallery-dl (fulgorart-gdl) ──▶ gdl/staging: x.png + x.png.json ──▶ c
 After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
 again even if the download archive skips those files. It processes one image
 at a time by default to limit memory use. For parallel uploads, set
-`GDL_CONCURRENCY=2` in `ingest.env` or run `cli gallery-dl --concurrency 2 /staging`.
-The previous concurrency limit was 8. Each worker can use hundreds of MiB.
+`concurrency = 2` under `[ingest]` in `config/config.toml` or run `cli gallery-dl --concurrency 2 /staging`.
+Each worker can use hundreds of MiB.
 
 If the SHA-256 matches an `uploading` row, it
 rewrites the original and thumbnail at the existing keys before queuing the
@@ -200,20 +221,19 @@ and unknown fields are ignored, so gallery-dl updates don't break imports.
 Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 `cli gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
 
-### Setup on a host
+### Run on a configured host
 
 ```bash
-# next to compose.yaml (copy deploy/compose.yaml and deploy/ingest-pixiv.sh there)
+# From the Compose directory after completing configuration
 mkdir -p gdl/state gdl/staging gdl/cache
 # reuse an existing archive so already-downloaded bookmarks aren't fetched again
-cp ~/gdl-archives/pixiv.arc gdl/state/pixiv.arc
-echo 'PIXIV_BOOKMARKS_URL=https://www.pixiv.net/users/<id>/bookmarks/artworks' > ingest.env
-docker compose pull
+cp -n ~/gdl-archives/pixiv.arc gdl/state/pixiv.arc
+docker compose --profile tools pull
 ./ingest-pixiv.sh
 ```
 
 The gallery-dl config (site tokens/cookies) is mounted read-only from
-`~/.config/gallery-dl` into the `gdl` container only and is never baked into
+`config/gallery-dl.json` into the `gdl` container only and is never baked into
 the image. gallery-dl's version is pinned in `deploy/gdl/Dockerfile`; bump it
 there to update (the image rebuilds on push to `main`).
 
