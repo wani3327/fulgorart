@@ -57,7 +57,7 @@ pub(crate) struct ImportImage {
 pub(crate) enum ImportOutcome {
     Uploaded { image_id: i64, key: String },
     /// Same bytes are already stored (sha256), possibly under another post.
-    Duplicate { sha256: String },
+    Duplicate { sha256: String, promoted: bool },
     /// Not stored: the file isn't a decodable image (e.g. truncated download).
     /// Nothing was written; fix the file and import again.
     Rejected(String),
@@ -119,14 +119,16 @@ pub(crate) async fn import_image(
         )
         .await?;
 
-    // Replay both PUTs at the original keys after an interrupted upload.
-    // Only completed duplicates are safe for staging cleanup.
     let claimed = match claimed.claimed_upload {
         Some(new) => new,
-        None => match db.interrupted_upload(&sha256).await? {
-            Some(previous) => previous,
-            None => return Ok(ImportOutcome::Duplicate { sha256 }),
-        },
+        None => {
+            let promoted = db.promote_image_source(&sha256, claimed.post.id).await?;
+            // An interrupted upload still needs both PUTs at its original keys.
+            match db.interrupted_upload(&sha256).await? {
+                Some(previous) => previous,
+                None => return Ok(ImportOutcome::Duplicate { sha256, promoted }),
+            }
+        }
     };
     let key = claimed.asset.s3_key_base.clone();
 
@@ -218,6 +220,44 @@ mod tests {
 
         let again = import_image(&db, &store, &post(), image(png(4, 3))).await.unwrap();
         assert!(matches!(again, ImportOutcome::Duplicate { .. }), "{again:?}");
+        assert_eq!(store.uploads.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicates_only_move_up_in_priority_and_keep_the_asset_and_jobs() {
+        let (db, store) = (temp_db("priority").await, FakeStore::default());
+        let bytes = png(4, 3);
+        let source = |kind: &str, id: &str| ImportPost {
+            source_type: kind.into(),
+            source_post_id: id.into(),
+            title: Some(kind.into()),
+            ..post()
+        };
+        let first = import_image(&db, &store, &source("x", "1"), image(bytes.clone())).await.unwrap();
+        let ImportOutcome::Uploaded { image_id, key } = first else { panic!() };
+        let job = db.get_pending_tag_jobs(10).await.unwrap()[0].id;
+        let tag = db.insert_tag("sky", None).await.unwrap();
+        db.insert_image_tag(image_id, tag.id, "manual", None).await.unwrap();
+
+        for (kind, id, promoted, expected) in [
+            ("pixiv", "2", true, "2"),
+            ("x", "3", false, "2"),
+            ("fanbox", "4", true, "4"),
+            ("fanbox", "5", false, "4"),
+            ("pixiv", "6", false, "4"),
+            ("other", "7", false, "4"),
+        ] {
+            let result = import_image(&db, &store, &source(kind, id), image(bytes.clone())).await.unwrap();
+            assert!(matches!(result, ImportOutcome::Duplicate { promoted: p, .. } if p == promoted));
+            let asset = db.get_image_asset_by_id(image_id).await.unwrap().unwrap();
+            let saved = db.get_post_by_id(asset.post_id.unwrap()).await.unwrap().unwrap();
+            assert_eq!(saved.source_post_id, expected);
+            assert_eq!(asset.s3_key_base, key);
+        }
+        assert_eq!(db.get_image_tags(image_id).await.unwrap()[0].id, tag.id);
+        let jobs = db.get_pending_tag_jobs(10).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, job);
         assert_eq!(store.uploads.lock().unwrap().len(), 1);
     }
 

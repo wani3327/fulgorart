@@ -480,6 +480,29 @@ impl Db {
         Ok(job.map(|job| ClaimedImageUpload { asset, job }))
     }
 
+    /// Keep storage identity and image-level data intact. Check the current
+    /// source in the UPDATE so a stale reader cannot undo another promotion.
+    /// Unknown providers and ties have no ordering.
+    pub async fn promote_image_source(&self, sha256: &str, post_id: i64) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE image_asset SET post_id = ?, updated_at = datetime('now')
+             WHERE sha256 = ? AND EXISTS (
+                SELECT 1 FROM post old JOIN post incoming ON incoming.id = ?
+                WHERE old.id = image_asset.post_id AND (
+                    (lower(incoming.source_type) = 'fanbox' AND lower(old.source_type) = 'pixiv')
+                    OR (lower(incoming.source_type) IN ('fanbox', 'pixiv')
+                        AND lower(old.source_type) IN ('x', 'twitter'))
+                )
+             )",
+        )
+        .bind(post_id)
+        .bind(sha256)
+        .bind(post_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn claim_gallery_image_upload(
         &self,
         post: &GalleryImportPostArgs<'_>,

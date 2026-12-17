@@ -51,6 +51,7 @@ struct WorkItem {
 struct Summary {
     uploaded: usize,
     duplicates: usize,
+    promoted: usize,
     rejected: usize,
     failed: usize,
     no_metadata: usize,
@@ -113,7 +114,11 @@ async fn import_items(
                 summary.uploaded += 1;
                 println!("uploaded path={} image_id={image_id} key={key}", path.display());
             }
-            Ok(ImportOutcome::Duplicate { sha256 }) => {
+            Ok(ImportOutcome::Duplicate { sha256, promoted: true }) => {
+                summary.promoted += 1;
+                println!("promoted path={} sha256={sha256}", path.display());
+            }
+            Ok(ImportOutcome::Duplicate { sha256, promoted: false }) => {
                 summary.duplicates += 1;
                 println!("skipped_duplicate path={} sha256={sha256}", path.display());
             }
@@ -129,9 +134,10 @@ async fn import_items(
     }
 
     println!(
-        "uploaded={} duplicates={} rejected={} failed={} no_metadata={} skipped_non_image={}",
+        "uploaded={} duplicates={} promoted={} rejected={} failed={} no_metadata={} skipped_non_image={}",
         summary.uploaded,
         summary.duplicates,
+        summary.promoted,
         summary.rejected,
         summary.failed,
         summary.no_metadata,

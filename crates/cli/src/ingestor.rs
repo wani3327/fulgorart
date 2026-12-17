@@ -190,9 +190,10 @@ pub async fn ingest(
                         summary.uploaded += 1;
                         println!("uploaded post={} image_id={image_id} key={key}", post.source_post_url);
                     }
-                    Ok(ImportOutcome::Duplicate { sha256 }) => {
+                    Ok(ImportOutcome::Duplicate { sha256, promoted }) => {
                         summary.duplicates += 1;
-                        println!("skipped_duplicate post={} sha256={sha256}", post.source_post_url);
+                        let action = if promoted { "promoted" } else { "skipped_duplicate" };
+                        println!("{action} post={} sha256={sha256}", post.source_post_url);
                     }
                     Ok(ImportOutcome::Rejected(reason)) => {
                         summary.failed += 1;

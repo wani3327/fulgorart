@@ -125,8 +125,8 @@ make run-web
 
 Then open `http://localhost:3000`. The gallery links to `/dashboard` for
 collection totals and the latest tagging job per image. Last ingest uses the
-creation time of the newest stored image per site. Runs that only encounter
-duplicates leave it unchanged. Uploads in progress are counted separately.
+creation time of the newest stored image per site. A promoted image counts under its new site
+with its original creation time. Uploads in progress are counted separately.
 
 HTML templates and the stylesheet are read from `crates/web/templates` and
 `crates/web/assets/style.css` for each request, so changes are applied on the
@@ -151,6 +151,15 @@ cargo run --bin fulgorart-cli -- gallery-dl --remove-imported ./staging
 # Tag pending jobs on the Cloud Run tagger job
 cargo run --bin fulgorart-cli -- remote-tagger --max-batches 1
 ```
+
+### Duplicate images
+
+The CLI compares SHA-256 hashes across importers. If the same image appears
+on multiple sites, **Fanbox > Pixiv > X** (including legacy `twitter`).
+A higher-priority match prints `promoted` and links the stored image to the
+incoming post. The image ID, original filename and download URL, R2 keys,
+tags and jobs stay intact. Equal priority and unranked sites keep the existing
+post. No image bytes are uploaded again for a completed duplicate.
 
 ## Pixiv bookmarks pipeline (gallery-dl)
 
