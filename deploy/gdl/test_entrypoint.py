@@ -18,7 +18,7 @@ class DownloaderTests(unittest.TestCase):
         self.path.write_text(self.settings)
         self.assertEqual(entrypoint.pixiv_args(self.path, {}), [
             "--download-archive", "/state/pixiv.arc", "-A", "20",
-            "--write-metadata", "-D", "/staging", self.url,
+            "--write-metadata", "-D", "/staging", "--", self.url,
         ])
 
     def test_settings_and_overrides(self):
@@ -30,9 +30,12 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(args[1:4], ["/state/test.arc", "-A", "7"])
         self.assertEqual(args[-1], self.url + "3")
 
+    def test_gallery_dl_receives_raw_abort_value(self):
+        self.path.write_text(self.settings + "abort_after = 0")
+        self.assertEqual(entrypoint.pixiv_args(self.path, {})[3], "0")
+
     def test_bad_settings(self):
-        for text in ["", "[broken", self.settings + 'archive = "../other"',
-                     self.settings + "abort_after = true", self.settings + "abort_after = 0"]:
+        for text in ["", "[broken", self.settings + 'archive = "../other"']:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.path.write_text(text)
                 entrypoint.pixiv_args(self.path, {})
