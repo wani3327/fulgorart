@@ -18,8 +18,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print the Pixiv download settings used by ingest-pixiv.sh, one per line
-    PixivConfig,
     /// Process uploaded tag jobs with the local WD14 tagger
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
@@ -55,7 +53,6 @@ async fn run_app() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::PixivConfig => print_pixiv_config()?,
         Commands::TaggerTool(args) => {
             let db = connect_db().await?;
             let r2 = connect_r2().await?;
@@ -74,27 +71,5 @@ async fn run_app() -> Result<()> {
         }
     }
 
-    Ok(())
-}
-
-// Use a fixed list of fields. Never emit the entire configuration to the shell.
-fn print_pixiv_config() -> Result<()> {
-    use anyhow::{ensure, Context};
-    use std::env;
-    let url = env::var("PIXIV_BOOKMARKS_URL").context("Set ingest.pixiv.bookmarks_url")?;
-    ensure!(
-        url.starts_with("https://") && !url.contains(['\n', '\r']),
-        "Invalid Pixiv bookmarks URL"
-    );
-    let archive = env::var("GDL_ARCHIVE").unwrap_or_else(|_| "pixiv.arc".into());
-    ensure!(
-        !matches!(archive.as_str(), "" | "." | "..") && !archive.contains(['/', '\n', '\r']),
-        "Expected an archive filename inside gdl/state"
-    );
-    let abort_after = env::var("GDL_ABORT_AFTER")
-        .unwrap_or_else(|_| "20".into())
-        .parse::<std::num::NonZeroU32>()
-        .context("Invalid GDL_ABORT_AFTER")?;
-    println!("{url}\n{archive}\n{abort_after}");
     Ok(())
 }

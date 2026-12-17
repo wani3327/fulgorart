@@ -45,11 +45,9 @@ struct Ingest {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+// The downloader owns the other fields in this table.
+#[serde(default)]
 struct Pixiv {
-    bookmarks_url: Option<String>,
-    archive: Option<String>,
-    abort_after: Option<NonZeroU32>,
     user_id: Option<String>,
 }
 
@@ -148,9 +146,6 @@ pub fn load() -> Result<()> {
     default_var("FULGORART_R2_ENDPOINT", s.storage.endpoint)?;
     default_var("GDL_CONCURRENCY", s.ingest.concurrency)?;
     default_var("FULGORART_INGESTOR_OUTPUT_DIR", s.ingest.output_dir)?;
-    default_var("PIXIV_BOOKMARKS_URL", s.ingest.pixiv.bookmarks_url)?;
-    default_var("GDL_ARCHIVE", s.ingest.pixiv.archive)?;
-    default_var("GDL_ABORT_AFTER", s.ingest.pixiv.abort_after)?;
     default_var("PIXIV_USER_ID", s.ingest.pixiv.user_id)?;
     default_var("FULGORART_X_REDIRECT_URI", s.ingest.x.redirect_uri)?;
     default_var("FULGORART_X_TOKEN_PATH", s.ingest.x.token_path)?;

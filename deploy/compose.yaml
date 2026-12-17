@@ -26,9 +26,6 @@ services:
     image: jibago/fulgorart-cli
     entrypoint: cli
     environment:
-      - PIXIV_BOOKMARKS_URL
-      - GDL_ARCHIVE
-      - GDL_ABORT_AFTER
       - GDL_CONCURRENCY
       - FULGORART_REMOTE_BATCH_SIZE
     profiles: ["tools"]
@@ -43,7 +40,13 @@ services:
     image: jibago/fulgorart-gdl
     profiles: ["tools"]
     user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      - PIXIV_BOOKMARKS_URL
+      - GDL_ARCHIVE
+      - GDL_ABORT_AFTER
     volumes:
+      - <<: *settings
+        target: /config/config.toml
       - type: bind
         source: ./config/gallery-dl.json
         target: /config/gallery-dl/config.json

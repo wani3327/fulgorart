@@ -22,7 +22,7 @@ Keep these files in `config/` next to `compose.yaml`. For native runs, use
 
 | File | Contents | Compose services |
 |---|---|---|
-| [config.toml](deploy/config.example/config.toml) | Web port, SQLite path, R2 location, crawler options, WD14 settings and Cloud Run job | web, cli |
+| [config.toml](deploy/config.example/config.toml) | Web port, SQLite path, R2 location, crawler options, WD14 settings and Cloud Run job | web, cli, gdl |
 | [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys and optional native source credentials | web, cli |
 | [gallery-dl.json](deploy/config.example/gallery-dl.json) | Native gallery-dl settings, refresh token and cookies | gdl only |
 
@@ -52,7 +52,7 @@ its Compose `user` to the file owner's UID and GID if different.
 
 ### Migrate an existing installation
 
-Use the new CLI and web images together with the matching Compose file and
+Use the new downloader, CLI and web images together with the matching Compose file and
 script. Back up local Compose customizations and preserve your existing
 volume, port bindings and downloader UID/GID. Run the migration in the
 directory containing the old `.env` and optional `ingest.env` before
@@ -63,7 +63,7 @@ switching over. It requires Python 3.11+ and reads the current user's
 python3 migrate-config.py
 # Review config/ privately, then install the updated deployment files and images.
 docker compose --profile tools config --quiet
-docker compose run --rm -T cli pixiv-config
+docker compose run --rm -T gdl --version
 ```
 
 The helper accepts single-line literal settings and retains unrecognized
@@ -220,6 +220,14 @@ The metadata reader only needs `category` and `id`; everything else is optional
 and unknown fields are ignored, so gallery-dl updates don't break imports.
 Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 `cli gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
+
+The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
+Python's built-in `tomllib` inside the image. Host environment variables
+`PIXIV_BOOKMARKS_URL`, `GDL_ARCHIVE` and `GDL_ABORT_AFTER` override those
+settings. Only the migration helper requires host Python.
+
+Run `docker compose run --rm gdl pixiv` to download only. Other arguments
+pass through to gallery-dl, for example `docker compose run --rm gdl --version`.
 
 ### Run on a configured host
 

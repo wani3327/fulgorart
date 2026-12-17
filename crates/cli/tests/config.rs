@@ -15,27 +15,24 @@ fn pipeline_uses_toml_with_env_overrides_and_keeps_secrets_private() {
     fs::write(
         dir.join("config.toml"),
         r#"
-        [ingest.pixiv]
-        bookmarks_url = "https://example.invalid/bookmarks?x=1&y=2"
-        archive = "my archive.arc"
-        abort_after = 42
+        [ingest]
+        concurrency = 2
     "#,
     )
     .unwrap();
     let out = cli(tmp.path())
-        .arg("pixiv-config")
-        .env("GDL_ABORT_AFTER", "7")
+        .args(["gallery-dl", "--help"])
+        .env("GDL_CONCURRENCY", "7")
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(
-        out.stdout,
-        b"https://example.invalid/bookmarks?x=1&y=2\nmy archive.arc\n7\n"
-    );
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("GDL_CONCURRENCY=7"));
+    assert!(!help.contains("private"));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
 
     fs::write(dir.join("secrets.env"), "bad line private").unwrap();
-    let out = cli(tmp.path()).arg("pixiv-config").output().unwrap();
+    let out = cli(tmp.path()).arg("--help").output().unwrap();
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
 }
@@ -69,23 +66,13 @@ fn example_loads_and_invalid_settings_stop_before_import() {
 }
 
 #[test]
-fn legacy_dotenv_still_works_and_archive_cannot_escape_state() {
+fn legacy_dotenv_still_works() {
     let tmp = tempfile::tempdir().unwrap();
-    fs::write(
-        tmp.path().join(".env"),
-        "PIXIV_BOOKMARKS_URL=https://example.invalid/bookmarks",
-    )
-    .unwrap();
-    let out = cli(tmp.path()).arg("pixiv-config").output().unwrap();
-    assert!(out.status.success());
-    assert_eq!(
-        out.stdout,
-        b"https://example.invalid/bookmarks\npixiv.arc\n20\n"
-    );
+    fs::write(tmp.path().join(".env"), "GDL_CONCURRENCY=3").unwrap();
     let out = cli(tmp.path())
-        .arg("pixiv-config")
-        .env("GDL_ARCHIVE", "../outside")
+        .args(["gallery-dl", "--help"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("GDL_CONCURRENCY=3"));
 }
