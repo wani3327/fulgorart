@@ -151,9 +151,13 @@ async fn process_urls(tagger: &Wd14Tagger, urls: &[String]) -> Result<Vec<TagRes
     Ok(res)
 }
 
+fn main() -> Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+async fn run_app() -> Result<()> {
     init_tracing();
 
     let tagger = Wd14Tagger::from_env()?;

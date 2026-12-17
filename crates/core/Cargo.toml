@@ -6,3 +6,5 @@ edition = "2021"
 [dependencies]
 serde = { workspace = true }
 anyhow = { workspace = true }
+dotenvy = { workspace = true }
+toml = "0.8"

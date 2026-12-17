@@ -18,7 +18,7 @@ pub struct Args {
     /// Number of pending jobs sent to one Cloud Run execution. Each execution
     /// pulls the tagger image once, so bigger batches mean fewer pulls; keep
     /// one batch well inside the job's task timeout (~3.5s per image)
-    #[arg(long, default_value_t = 150)]
+    #[arg(long, env = "FULGORART_REMOTE_BATCH_SIZE", default_value_t = 150)]
     pub batch_size: i64,
 
     /// How long to keep polling Cloud Logging for an execution's results
@@ -118,7 +118,16 @@ impl CloudRunJob {
             self.project_id, self.location, self.job_name
         );
 
-        let co = ContainerOverride::new().set_args(
+        // Only forward explicit inference settings. Leave job credentials and paths alone.
+        let thresholds = ["WD14_GENERAL_THRESHOLD", "WD14_CHARACTER_THRESHOLD"]
+            .into_iter()
+            .filter_map(|name| {
+                let value = std::env::var(name).ok()?;
+                Some(google_cloud_run_v2::model::EnvVar::new()
+                    .set_name(name)
+                    .set_value(value))
+            });
+        let co = ContainerOverride::new().set_env(thresholds).set_args(
             jobs.iter()
                 .map(|job| format!("r2://{}", storage::original_key(&job.s3_key_base))),
         );

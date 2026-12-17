@@ -14,4 +14,5 @@ ENV XDG_CONFIG_HOME=/config \
     XDG_CACHE_HOME=/cache
 
 WORKDIR /staging
-ENTRYPOINT ["gallery-dl"]
+COPY entrypoint.py /app/entrypoint.py
+ENTRYPOINT ["python", "/app/entrypoint.py"]

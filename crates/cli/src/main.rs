@@ -18,8 +18,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Register a local image into DB + storage and queue tagging
-    // UploadTool(upload_tool::Args),
     /// Process uploaded tag jobs with the local WD14 tagger
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
@@ -40,10 +38,13 @@ async fn connect_r2() -> Result<R2Client> {
     R2Client::new(&r2_config).await
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+fn main() -> Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
 
+#[tokio::main]
+async fn run_app() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
@@ -52,11 +53,6 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        // Commands::UploadTool(args) => {
-        //     let db = connect_db().await?;
-        //     let r2 = connect_r2().await?;
-        //     upload_tool::run(args, &db, &r2).await?;
-        // }
         Commands::TaggerTool(args) => {
             let db = connect_db().await?;
             let r2 = connect_r2().await?;

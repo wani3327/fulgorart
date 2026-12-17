@@ -111,9 +111,13 @@ fn log_tag_result(result: &TagResult) -> Result<()> {
     Ok(())
 }
 
+fn main() -> Result<()> {
+    fulgorart_core::config::load()?;
+    run_app()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+async fn run_app() -> Result<()> {
     init_tracing();
 
     let keys = parse_args()?;

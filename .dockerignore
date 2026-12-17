@@ -5,3 +5,16 @@ data/
 lost+found/
 *.swp
 gha-creds-*.json
+.env*
+**/.env*
+**/secrets.env
+**/ingest.env
+**/gallery-dl.json
+config/
+deploy/config/
+deploy/gdl/state/
+deploy/gdl/staging/
+deploy/gdl/cache/
+.agents/
+.aws/
+.codex*/
