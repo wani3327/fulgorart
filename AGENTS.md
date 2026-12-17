@@ -11,4 +11,3 @@ The original Claude Code files were copied from Windows Downloads. They contain 
 - [Commit preferences](.agents/commit-every-job.md) — Commit each completed, checked job on main with a short lowercase subject. Ask before pushing, building or publishing Docker images, deploying, or accessing hoshiyomi.
 - [Demo deployment](.agents/hoshiyomi-deploy.md) — Hoshiyomi hosting, Docker Compose, storage, and GitHub Actions builds.
 - [Pixiv import pipeline](.agents/gallery-dl-pipeline.md) — Bookmark downloads, metadata format, CLI import, tagging, and known script issues.
-- [Original Claude Code index](.agents/MEMORY.md) — Historical list of the imported notes. Maintain the current index here in AGENTS.md.
