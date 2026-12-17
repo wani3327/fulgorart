@@ -58,14 +58,20 @@
     return w > 0 && h > 0 ? h / w : 1;
   }
 
-  function appendCards(container) {
+  function distribute(cards, heights) {
     const fragments = [document.createDocumentFragment(), document.createDocumentFragment()];
-    for (const card of Array.from(container.children)) {
-      const column = columnHeights[0] <= columnHeights[1] ? 0 : 1;
-      columnHeights[column] += cardRatio(card) + CARD_GAP;
+    for (const card of cards) {
+      const column = heights[0] <= heights[1] ? 0 : 1;
+      heights[column] += cardRatio(card) + CARD_GAP;
       fragments[column].appendChild(card);
-      cardCount += 1;
     }
+    return fragments;
+  }
+
+  function appendCards(container) {
+    const cards = Array.from(container.children);
+    const fragments = distribute(cards, columnHeights);
+    cardCount += cards.length;
     leftColumn.appendChild(fragments[0]);
     rightColumn.appendChild(fragments[1]);
     count.textContent = String(cardCount);
@@ -86,13 +92,22 @@
       const cards = Array.from(container.children);
       if (cards.length === 0) return;
       const column = card.parentElement === leftColumn ? 0 : 1;
-      columnHeights[column] -= cardRatio(card) + CARD_GAP;
-      const fragment = document.createDocumentFragment();
-      for (const c of cards) {
-        columnHeights[column] += cardRatio(c) + CARD_GAP;
-        fragment.appendChild(c);
+      const opposite = column === 0 ? rightColumn : leftColumn;
+      // Insert alongside the cover, leaving earlier cards in place.
+      const top = card.offsetTop;
+      let anchor = opposite.firstElementChild;
+      while (anchor && anchor.offsetTop < top) {
+        anchor = anchor.nextElementSibling;
       }
-      card.replaceWith(fragment);
+
+      // Balance the post independently, starting on the cover side.
+      const heights = [0, 0];
+      const [sameSide, otherSide] = distribute(cards, heights);
+      columnHeights[column] -= cardRatio(card) + CARD_GAP;
+      columnHeights[column] += heights[0];
+      columnHeights[1 - column] += heights[1];
+      card.replaceWith(sameSide);
+      opposite.insertBefore(otherSide, anchor);
       cardCount += cards.length - 1;
       count.textContent = String(cardCount);
     } finally {
