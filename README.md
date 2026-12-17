@@ -76,8 +76,7 @@ Keep any host-specific Compose interpolation variables in the host environment.
 
 CLI flags take priority over the process environment, then `secrets.env`,
 then TOML, then built-in defaults. Without either new application file, native
-binaries still read legacy `.env`. The script also supports `ingest.env`
-with the legacy Compose layout. Both `FULGORART_WEB_PASSWORD` and the older
+binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
 `FULGORART_PASSWORD` enable Basic Auth. The same aliases work for
 `FULGORART_WEB_PORT` and `FULGORART_PORT`.
 

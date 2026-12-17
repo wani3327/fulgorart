@@ -16,28 +16,15 @@ exec 9>"${TMPDIR:-/tmp}/fulgorart-ingest.lock" || exit 1
 flock -n 9 || { echo "another ingest is already running"; exit 0; }
 
 mkdir -p gdl/state gdl/staging gdl/cache || exit 1
-if [[ -f config/config.toml ]]; then
-  download_args=(pixiv)
-  import_args=()
-else
-  # Legacy hosts still using the old Compose file.
-  [ -f ingest.env ] && . ./ingest.env
-  : "${PIXIV_BOOKMARKS_URL:?set PIXIV_BOOKMARKS_URL}"
-  ARCHIVE="${GDL_ARCHIVE:-pixiv.arc}"
-  ABORT_AFTER="${GDL_ABORT_AFTER:-20}"
-  download_args=(--download-archive "/state/$ARCHIVE" -A "$ABORT_AFTER" --write-metadata
-                 -D /staging "$PIXIV_BOOKMARKS_URL")
-  import_args=(--concurrency "${GDL_CONCURRENCY:-1}")
-fi
 status=0
 step() { echo "== $1 $(date -u +%FT%TZ)"; }
 
 step download
-docker compose run --rm -T gdl "${download_args[@]}" \
+docker compose run --rm -T gdl pixiv \
   || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
 
 step import
-docker compose run --rm -T cli gallery-dl "${import_args[@]}" --remove-imported /staging \
+docker compose run --rm -T cli gallery-dl --remove-imported /staging \
   || { echo "some files were not imported; they are still in gdl/staging"; status=1; }
 
 step tag
