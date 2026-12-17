@@ -194,6 +194,20 @@ async fn get_stylesheet() -> Result<impl IntoResponse, StatusCode> {
     ))
 }
 
+async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, StatusCode> {
+    let sources = state.db.dashboard_sources().await.map_err(|error| {
+        tracing::error!(?error, "Failed to load dashboard");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    render_template("dashboard.html", context! { sources })
+        .await
+        .map(Html)
+        .map_err(|error| {
+            tracing::error!(?error, "Failed to render dashboard");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
 async fn get_image_page(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -275,6 +289,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/style.css", get(get_stylesheet))
         .route("/", get(index::get_index))
+        .route("/dashboard", get(get_dashboard))
         .route("/api/index/cards", get(index::get_index_cards))
         .route("/api/posts/:post_id/cards", get(index::get_post_cards))
         .route("/image/:id", get(get_image_page))
@@ -315,6 +330,40 @@ mod tests {
             config: WebConfig { password: None, port: 0 },
             presigned_urls: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    #[tokio::test]
+    async fn dashboard_renders_empty_and_populated_collections() {
+        let mut sources = Vec::new();
+        let empty = render_template("dashboard.html", context! { sources => &sources })
+            .await
+            .unwrap();
+        assert!(empty.contains("No images yet"));
+        assert!(!empty.contains("% tagged"));
+
+        for source in ["pixiv", "<unsafe>"] {
+            sources.push(fulgorart_db::SourceStats {
+                source: Some(source.into()),
+                last_ingest: Some("2026-01-02 03:04:05".into()),
+                images: 4,
+                posts: 2,
+                uploading: 1,
+                queued: 1,
+                running: 1,
+                tagged: 1,
+                failed: 1,
+                untracked: 0,
+            });
+        }
+        let page = render_template("dashboard.html", context! { sources })
+            .await
+            .unwrap();
+        assert!(page.contains("Total images</dt><dd>8</dd>"));
+        assert!(page.contains("Queued</dt><dd>2</dd>"));
+        assert!(page.contains("25.0% tagged"));
+        assert!(page.contains("Pixiv"));
+        assert!(page.contains("2026-01-02 03:04:05"));
+        assert!(page.contains("&lt;unsafe&gt;"));
     }
 
     // Regression: an expired cache entry used to deadlock (read guard held while taking the write lock).

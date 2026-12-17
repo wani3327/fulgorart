@@ -10,7 +10,10 @@
 <main class="app-shell">
 <header class="app-header">
   <h1 class="app-title"><a href="/">FulgorArt</a></h1>
-  <p class="app-subtitle"><span id="gallery-count">{{ count }}</span> shown</p>
+  <div class="controls app-subtitle">
+    <span><span id="gallery-count">{{ count }}</span> shown</span>
+    <a href="/dashboard">Dashboard</a>
+  </div>
 </header>
 <form class="search" action="/" method="get" role="search" autocomplete="off">
   <div class="search-field">

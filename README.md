@@ -123,7 +123,10 @@ cargo run --bin fulgorart-web
 make run-web
 ```
 
-Then open `http://localhost:3000`.
+Then open `http://localhost:3000`. The gallery links to `/dashboard` for
+collection totals and the latest tagging job per image. Last ingest uses the
+creation time of the newest stored image per site. Runs that only encounter
+duplicates leave it unchanged. Uploads in progress are counted separately.
 
 HTML templates and the stylesheet are read from `crates/web/templates` and
 `crates/web/assets/style.css` for each request, so changes are applied on the

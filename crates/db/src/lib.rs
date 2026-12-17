@@ -1,3 +1,6 @@
+mod dashboard;
+pub use dashboard::SourceStats;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
