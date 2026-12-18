@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<link rel="stylesheet" href="/style.css"/>
+{% set title = "Artists" if artists else "Tags" %}
+<title>{{ title }} · FulgorArt</title>
+</head>
+<body>
+<main class="app-shell library">
+<header class="app-header">
+  <div>
+    <a href="/">← Back to gallery</a>
+    <h1 class="app-title">{{ title }}</h1>
+  </div>
+  <nav class="controls" aria-label="Library">
+    <a href="/artists" {% if artists %}aria-current="page"{% endif %}>Artists</a>
+    <a href="/tags" {% if not artists %}aria-current="page"{% endif %}>Tags</a>
+    <a href="/?trash=1">Trash</a>
+    <a href="/dashboard">Dashboard</a>
+  </nav>
+</header>
+<form class="controls directory-search">
+  <input type="search" name="q" aria-label="Search {{ title|lower }}" placeholder="Search {{ title|lower }}" value="{{ query.q }}"/>
+  <select name="category" aria-label="{{ 'Website' if artists else 'Category' }}">
+    <option value="">{{ "All websites" if artists else "All categories" }}</option>
+    {% for category in categories %}
+      <option value="{{ category }}" {% if category == query.category %}selected{% endif %}>{{ category|capitalize }}</option>
+    {% endfor %}
+  </select>
+  <select name="sort" aria-label="Sort by">
+    <option value="">Most images</option>
+    <option value="name" {% if query.sort == "name" %}selected{% endif %}>A–Z</option>
+  </select>
+  <button type="submit">Search</button>
+</form>
+<div class="directory">
+  {% for row in entries %}
+  <a href="/?{% if artists %}author={{ row.id }}{% else %}tag={{ row.name|urlencode }}{% endif %}">
+    <span>{{ row.name }}<small>{{ row.category|capitalize }}</small></span>
+    <span class="image-count">{{ row.image_count }} {{ "image" if row.image_count == 1 else "images" }}</span>
+  </a>
+  {% else %}
+  <p class="app-subtitle">No {{ title|lower }} found.</p>
+  {% endfor %}
+</div>
+{% set params = "?q=" ~ (query.q|urlencode) ~ "&category=" ~ (query.category|urlencode) ~ "&sort=" ~ (query.sort|urlencode) %}
+<nav class="controls" aria-label="Pages">
+  {% if page > 1 %}<a href="{{ params }}&amp;page={{ page - 1 }}">← Previous</a>{% endif %}
+  <span class="app-subtitle">Page {{ page }}</span>
+  {% if more %}<a href="{{ params }}&amp;page={{ page + 1 }}">Next →</a>{% endif %}
+</nav>
+</main>
+</body>
+</html>

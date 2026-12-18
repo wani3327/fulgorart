@@ -37,6 +37,7 @@ impl Db {
                LEFT JOIN tag_job j ON j.id = (
                     SELECT MAX(id) FROM tag_job WHERE image_id = a.id
                )
+              WHERE a.deleted_at IS NULL
               GROUP BY source
               ORDER BY last_ingest DESC, source",
         )

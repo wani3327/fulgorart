@@ -1,74 +1,122 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <link rel="stylesheet" href="/style.css"/>
-  <title>Image {{ id }}</title>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<link rel="stylesheet" href="/style.css"/>
+<title>{% if hidden %}Hidden image{% else %}{{ meta.title or ("Image #" ~ id) }}{% endif %} · FulgorArt</title>
 </head>
-<body class="image-page" data-image-id="{{ id }}">
-<main class="app-shell image-layout">
-  <header class="app-header">
-    <div>
-      <p class="app-subtitle"><a href="/">← Back to gallery</a></p>
-      <h1 class="app-title">Image #{{ id }}</h1>
-    </div>
-  </header>
-  <section class="image-panel image-frame">
-    <img src="{{ url }}" alt="image {{ id }}"/>
-  </section>
-  {% if siblings %}
-  <section class="image-panel">
-    <h2 class="section-title">In this post <span class="muted">({{ siblings|length }})</span></h2>
-    <div class="sibling-strip">
-      {% for sib in siblings %}
-      <a href="/image/{{ sib.id }}" class="sibling{% if sib.id == id %} current{% endif %}"{% if sib.id == id %} aria-current="page"{% endif %}>
-        <img src="{{ sib.url }}"{% if sib.width and sib.height %} width="{{ sib.width }}" height="{{ sib.height }}"{% endif %} loading="lazy" decoding="async" alt="image {{ sib.id }}"/>
-      </a>
-      {% endfor %}
-    </div>
-  </section>
-  {% endif %}
-  <section class="image-panel">
-    <h2 class="section-title">Tags</h2>
-    <div id="tags" class="tag-list">
-  {% for tag in tags %}
-  <span class="tag" data-tag-id="{{ tag.id }}"><a href="/?q={{ tag.name|urlencode }}">{{ tag.name }}</a> <button type="button" class="remove-tag" data-tag-id="{{ tag.id }}">×</button></span>
-  {% endfor %}
-    </div>
-    <div class="controls controls-spaced">
-    <input id="newtag" placeholder="add tag..." list="taglist"/>
-    <button type="button" id="add-tag-button">Add</button>
-    </div>
-  </section>
-  <script>
-  const imageId = document.body.dataset.imageId;
-  const addTagButton = document.getElementById('add-tag-button');
-  const tagInput = document.getElementById('newtag');
-  const tagButtons = document.querySelectorAll('.remove-tag');
-
-  async function addTag() {
-    const tag = tagInput.value.trim();
-    if (!tag) return;
-    await fetch('/api/images/' + imageId + '/tags', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({tag})
-    });
-    location.reload();
-  }
-
-  async function removeTag(tagId) {
-    await fetch('/api/images/' + imageId + '/tags/' + tagId, {method: 'DELETE'});
-    location.reload();
-  }
-
-  addTagButton.addEventListener('click', addTag);
-  tagButtons.forEach((button) => {
-    button.addEventListener('click', () => removeTag(button.dataset.tagId));
-  });
-
-  </script>
+{% if hidden %}
+<body>
+<main class="app-shell detail">
+  <a href="/">← Back to gallery</a>
+  <h1>Hidden by your content limit</h1>
+  <p class="app-subtitle">You can change the limit under Filters in the gallery.</p>
 </main>
+{% else %}
+<body data-image-id="{{ id }}">
+{% macro adjacent(full) %}
+  {% for direction, target, label in [("previous",previous,"← Previous"),("next",next,"Next →")] %}
+    {% if target %}
+    <a class="action" data-direction="{{ direction }}" href="/image/{{ target }}{{ suffix }}{% if full %}#viewer{% endif %}">{{ label }}</a>
+    {% else %}
+    <span class="action disabled" aria-disabled="true">{{ label }}</span>
+    {% endif %}
+  {% endfor %}
+{% endmacro %}
+<main class="app-shell detail">
+  <header class="controls image-nav">
+    <a id="back" href="/{{ suffix }}#resume">← Back to {{ "trash" if trash else "gallery" }}</a>
+    <nav class="controls" aria-label="Search results">{{ adjacent(false) }}</nav>
+  </header>
+
+  <div class="detail-grid">
+    <div class="artwork">
+      <section class="image-panel image-frame" id="frame">
+        <button type="button" id="open-viewer" aria-label="{{ 'Reveal image' if blurred else 'Open full-screen viewer' }}">
+          <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
+          <span>{{ "Reveal image" if blurred else "Full screen" }}</span>
+        </button>
+      </section>
+      {% if siblings %}
+      <section class="image-panel">
+        <h2 class="section-title">In this post <span class="muted">{{ siblings|length }}</span></h2>
+        <div class="sibling-strip">
+          {% for sib in siblings %}
+          <a href="/image/{{ sib.id }}{{ suffix }}" class="sibling{% if sib.id == id %} current{% endif %}"{% if sib.id == id %} aria-current="page"{% endif %}>
+            <img {% if sib.blurred %}class="blurred"{% endif %} src="{{ sib.url }}" loading="lazy" alt="Image {{ sib.id }}"/>
+          </a>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
+    </div>
+    <aside class="image-panel metadata">
+      <p class="app-subtitle">{{ (meta.source_type or "Local")|capitalize }} · #{{ id }}</p>
+      <h1>{{ meta.title or asset.filename or ("Image #" ~ id) }}</h1>
+      {% if meta.author_id %}
+      <a class="artist" href="/?author={{ meta.author_id }}">{{ meta.artist or "Unknown artist" }} →</a>
+      {% endif %}
+      {% if meta.caption %}<p class="caption">{{ meta.caption }}</p>{% endif %}
+      <dl>
+        {% if asset.filename %}<dt>Filename</dt><dd>{{ asset.filename }}</dd>{% endif %}
+        {% if asset.width and asset.height %}<dt>Resolution</dt><dd>{{ asset.width }} × {{ asset.height }}</dd>{% endif %}
+        <dt>Format</dt><dd>{{ asset.content_type }}</dd>
+        {% if size %}<dt>File size</dt><dd>{{ size }}</dd>{% endif %}
+        {% if meta.uploaded_at %}<dt>Posted</dt><dd>{{ meta.uploaded_at }}</dd>{% endif %}
+        <dt>Imported</dt><dd>{{ asset.created_at }} UTC</dd>
+        <dt>Tagging</dt><dd>{{ "Queued" if meta.status == "uploaded" else (meta.status or "No job")|capitalize }}</dd>
+        {% if trash %}<dt>Deleted</dt><dd>{{ meta.deleted_at }} UTC</dd>{% endif %}
+      </dl>
+      <div class="controls">
+        {% if meta.source_post_url %}<a href="{{ meta.source_post_url }}" target="_blank" rel="noopener noreferrer">Original post</a>{% endif %}
+        <a class="download" href="{{ url }}" download rel="noreferrer">Download original</a>
+      </div>
+      <button type="button" id="move-image" class="{{ 'restore' if trash else 'danger' }}">{{ "Restore image" if trash else "Move to trash" }}</button>
+    </aside>
+  </div>
+  <p id="feedback" role="alert" hidden></p>
+
+  <section class="image-panel">
+    <div class="controls tag-header">
+      <h2 class="section-title">Tags <span class="muted">{{ tags|length }}</span></h2>
+      {% if not trash %}
+      <form class="controls" id="add-tag">
+        <input id="newtag" placeholder="Add a tag" aria-label="New tag" required list="taglist" autocomplete="off"/>
+        <datalist id="taglist"></datalist>
+        <button type="submit">Add</button>
+      </form>
+      {% endif %}
+    </div>
+    <div id="tags">
+    {% for tag in tags %}
+      {% if loop.first or tag.category != loop.previtem.category %}
+        <h3>{{ (tag.category or "Uncategorized")|capitalize }}</h3>
+      {% endif %}
+      <span class="tag">
+        <a href="/?tag={{ tag.name|urlencode }}">{{ tag.name }}</a>
+        <small>{{ tag.source|upper if tag.source == "wd14" else tag.source|capitalize }}{% if tag.score is not none %} {{ (100 * tag.score)|round(1) }}%{% endif %}</small>
+        {% if not trash %}<button type="button" class="remove-tag" data-tag-id="{{ tag.id }}" aria-label="Remove {{ tag.name }}">×</button>{% endif %}
+      </span>
+    {% endfor %}
+    </div>
+  </section>
+</main>
+
+<dialog id="viewer" aria-label="Full-screen image viewer">
+  <div id="canvas"><img id="zoom-image" draggable="false" alt="{{ meta.title or ('Image #' ~ id) }}"/></div>
+  <div class="viewer-tools controls">
+    <nav class="controls" aria-label="Viewer navigation">{{ adjacent(true) }}</nav>
+    <div class="controls">
+      <button id="zoom-out" aria-label="Zoom out">−</button>
+      <button id="fit">Fit</button>
+      <button id="zoom-in" aria-label="Zoom in">+</button>
+      <button id="actual" aria-label="Actual size">1:1</button>
+    </div>
+    <button id="close">Close</button>
+  </div>
+</dialog>
+<script src="/assets/viewer.js"></script>
+{% endif %}
 </body>
 </html>

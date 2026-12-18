@@ -1,15 +1,15 @@
 use axum::{
-    extract::{Path, Query, State},
-    http::{header, HeaderValue, StatusCode},
+    extract::{OriginalUri, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Response},
 };
 use fulgorart_storage::{self as storage};
 use minijinja::context;
 use serde::{Deserialize, Serialize};
 
-use fulgorart_db::ImageAssetRow;
+use fulgorart_db::{DirectoryQuery, GalleryFilter, ImageGroupRow};
 
-use crate::{render_template, resolve_image_url, AppState};
+use crate::{internal, render_template, resolve_image_url, AppState};
 
 const INDEX_PAGE_SIZE: i64 = 60;
 /// Images on the first page fetched immediately with high priority (above the fold).
@@ -28,6 +28,7 @@ pub(crate) struct ImageCardView {
     /// Images folded into this card (same post, matching the search); >1 shows
     /// a count badge and unfolds on click.
     group_size: i64,
+    blurred: bool,
 }
 
 /// Width thumbnails are generated at (storage::R2Client::THUMBNAIL_MAX_DIMENSION).
@@ -39,27 +40,73 @@ const THUMBNAIL_WIDTH: i64 = 480;
 fn thumbnail_size(width: Option<i64>, height: Option<i64>) -> (Option<i64>, Option<i64>) {
     match (width, height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => {
-            let th = ((h as f64) * (THUMBNAIL_WIDTH as f64) / (w as f64)).round().max(1.0) as i64;
+            let th = ((h as f64) * (THUMBNAIL_WIDTH as f64) / (w as f64))
+                .round()
+                .max(1.0) as i64;
             (Some(THUMBNAIL_WIDTH), Some(th))
         }
         _ => (None, None),
     }
 }
 
-#[derive(Deserialize, Default)]
-pub(crate) struct IndexPageQuery {
-    page: Option<i64>,
-    per_page: Option<i64>,
-    /// Tag search, see `parse_tag_query`.
-    q: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
 pub(crate) struct GalleryQuery {
-    q: Option<String>,
+    #[serde(skip_serializing)]
+    page: Option<i64>,
+    #[serde(skip_serializing)]
+    per_page: Option<i64>,
+    q: String,
+    trash: String,
+    #[serde(flatten)]
+    pub filter: GalleryFilter,
+    #[serde(skip)]
+    pub blur: bool,
 }
 
-/// Most tags one search may use (each included tag is a join).
+impl GalleryQuery {
+    pub fn prepare(&mut self, headers: &HeaderMap) {
+        (self.filter.include, self.filter.exclude) = parse_tag_query(&self.q);
+        self.filter.trash = self.trash == "1";
+        self.filter.max_rating = rating_limit(headers);
+        self.blur = cookie(headers, "fa-blur") == "1";
+    }
+
+    pub fn suffix(&self) -> Result<String, StatusCode> {
+        let encoded = serde_urlencoded::to_string(self).map_err(internal)?;
+        let params = encoded
+            .split('&')
+            .filter(|pair| !pair.ends_with('='))
+            .collect::<Vec<_>>();
+        Ok(if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", params.join("&"))
+        })
+    }
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, key: &str) -> &'a str {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == key)
+        .map_or("", |(_, value)| value)
+}
+
+pub(crate) fn rating_limit(headers: &HeaderMap) -> Option<i64> {
+    match cookie(headers, "fa-limit") {
+        "general" => Some(0),
+        "sensitive" => Some(1),
+        "questionable" => Some(2),
+        _ => None,
+    }
+}
+
+/// Most tags one search may use.
 const MAX_SEARCH_TAGS: usize = 12;
 
 /// Booru-style tag search: space-separated tags must all be present;
@@ -79,106 +126,99 @@ fn parse_tag_query(query: &str) -> (Vec<String>, Vec<String>) {
     (include, exclude)
 }
 
-/// fetch images from DB for index
-/// Card for one image (thumbnail URL + size), `group_size` images folded into it.
-pub(crate) async fn card_view(state: &AppState, img: &ImageAssetRow, group_size: i64) -> ImageCardView {
-    let thumbnail = storage::thumbnail_key(&img.s3_key_base);
-    let filename = img.filename.as_deref().unwrap_or("image");
-    // thumbnails are always stored as webp (see storage::upload_with_thumbnail)
-    let url = resolve_image_url(state, &thumbnail, "image/webp", filename).await;
-    let (width, height) = thumbnail_size(img.width, img.height);
-    ImageCardView {
-        id: img.id,
-        url,
-        width,
-        height,
-        post_id: img.post_id,
-        group_size,
+pub(crate) async fn cards(
+    state: &AppState,
+    groups: &[ImageGroupRow],
+    blur: bool,
+) -> Vec<ImageCardView> {
+    let mut cards = Vec::with_capacity(groups.len());
+    for group in groups {
+        let img = &group.asset;
+        let thumbnail = storage::thumbnail_key(&img.s3_key_base);
+        let filename = img.filename.as_deref().unwrap_or("image");
+        let url = resolve_image_url(state, &thumbnail, "image/webp", filename).await;
+        let (width, height) = thumbnail_size(img.width, img.height);
+        cards.push(ImageCardView {
+            id: img.id,
+            url,
+            width,
+            height,
+            post_id: img.post_id,
+            group_size: group.group_size,
+            blurred: blur && group.rating_rank != 0,
+        });
     }
+    cards
 }
 
-/// One gallery page, folded by post (see `Db::list_image_groups`).
-async fn images_for_index(
+async fn card_html(
     state: &AppState,
-    page: i64,
-    per_page: i64,
-    query: &str,
-) -> Result<(Vec<ImageCardView>, bool), StatusCode> {
-    // one extra row tells whether there's a next page
-    let fetch_limit = per_page.saturating_add(1);
-    let offset = (page.max(1) - 1).saturating_mul(per_page);
-    let (include, exclude) = parse_tag_query(query);
-    let groups = state
-        .db
-        .list_image_groups(&include, &exclude, fetch_limit, offset)
-        .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to list images");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    groups: &[ImageGroupRow],
+    query: &GalleryQuery,
+    eager_count: usize,
+) -> Result<String, StatusCode> {
+    let images = cards(state, groups, query.blur).await;
+    render_template(
+        "index_cards.html",
+        context! {images, eager_count, suffix => query.suffix()?},
+    )
+    .await
+    .map_err(internal)
+}
 
-    let has_more = groups.len() as i64 > per_page;
-    let mut cards = Vec::with_capacity(groups.len().min(per_page as usize));
-    for group in groups.into_iter().take(per_page as usize) {
-        cards.push(card_view(state, &group.asset, group.group_size).await);
-    }
-    Ok((cards, has_more))
+async fn gallery_page(
+    state: &AppState,
+    query: &GalleryQuery,
+    page: i64,
+    size: i64,
+) -> Result<(Vec<ImageGroupRow>, bool), StatusCode> {
+    let offset = (page.max(1) - 1).saturating_mul(size);
+    let mut groups = state
+        .db
+        .gallery_groups(&query.filter, size + 1, offset)
+        .await
+        .map_err(internal)?;
+    let more = groups.len() > size as usize;
+    groups.truncate(size as usize);
+    Ok((groups, more))
 }
 
 pub(crate) async fn get_index(
     State(state): State<AppState>,
-    Query(gallery): Query<GalleryQuery>,
+    headers: HeaderMap,
+    Query(mut query): Query<GalleryQuery>,
 ) -> Result<Html<String>, StatusCode> {
-    let query = gallery.q.as_deref().unwrap_or("").trim().to_owned();
-    let (rendered_images, has_more) = images_for_index(&state, 1, INDEX_PAGE_SIZE, &query).await?;
-    let count = rendered_images.len();
-    // first row or two load right away; the rest lazily as you scroll
-    let cards_html = render_template(
-        "index_cards.html",
-        context!(images => rendered_images, eager_count => EAGER_IMAGE_COUNT),
+    query.prepare(&headers);
+    let (groups, has_more) = gallery_page(&state, &query, 1, INDEX_PAGE_SIZE).await?;
+    let cards_html = card_html(&state, &groups, &query, EAGER_IMAGE_COUNT).await?;
+    let sources = state.db.gallery_sources().await.map_err(internal)?;
+    let artist_name = if let Ok(id) = query.filter.author.parse() {
+        state.db.artist_name(id).await.map_err(internal)?
+    } else {
+        None
+    };
+    render_template(
+        "index.html",
+        context! {
+            count => groups.len(), cards_html, has_more, per_page => INDEX_PAGE_SIZE,
+            q => query.q, f => query.filter, suffix => query.suffix()?, sources, artist_name,
+            limit => cookie(&headers,"fa-limit"), blur => query.blur, trash => query.filter.trash,
+        },
     )
-        .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to render index cards template");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    Ok(Html(
-        render_template(
-            "index.html",
-            context! {
-                count,
-                cards_html,
-                has_more,
-                next_page => 2,
-                per_page => INDEX_PAGE_SIZE,
-                q => query,
-            },
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to render index template");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?,
-    ))
+    .await
+    .map(Html)
+    .map_err(internal)
 }
 
 pub(crate) async fn get_index_cards(
     State(state): State<AppState>,
-    Query(q): Query<IndexPageQuery>,
+    headers: HeaderMap,
+    Query(mut query): Query<GalleryQuery>,
 ) -> Result<Response, StatusCode> {
-    let page = q.page.unwrap_or(1);
-    let per_page = q.per_page.unwrap_or(INDEX_PAGE_SIZE).clamp(1, 120);
-    let query = q.q.as_deref().unwrap_or("").trim();
-    let (images, has_more) = images_for_index(&state, page, per_page, query).await?;
-    let body = render_template("index_cards.html", context!(images => images, eager_count => 0))
-        .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to render index cards template");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let mut response = Html(body).into_response();
+    query.prepare(&headers);
+    let size = query.per_page.unwrap_or(INDEX_PAGE_SIZE).clamp(1, 120);
+    let (groups, has_more) = gallery_page(&state, &query, query.page.unwrap_or(1), size).await?;
+    let mut response = Html(card_html(&state, &groups, &query, 0).await?).into_response();
     response.headers_mut().insert(
         header::HeaderName::from_static("x-has-more"),
         HeaderValue::from_static(if has_more { "true" } else { "false" }),
@@ -186,38 +226,88 @@ pub(crate) async fn get_index_cards(
     Ok(response)
 }
 
-/// Cards for every image of a post that matches the search; the gallery
-/// swaps a folded card for these when it's clicked.
 pub(crate) async fn get_post_cards(
     State(state): State<AppState>,
     Path(post_id): Path<i64>,
-    Query(gallery): Query<GalleryQuery>,
+    headers: HeaderMap,
+    Query(mut query): Query<GalleryQuery>,
 ) -> Result<Html<String>, StatusCode> {
-    let (include, exclude) = parse_tag_query(gallery.q.as_deref().unwrap_or(""));
-    let images = state
+    query.prepare(&headers);
+    let groups = state
         .db
-        .list_post_images(post_id, &include, &exclude)
+        .gallery_post(&query.filter, post_id)
         .await
-        .map_err(|error| {
-            tracing::error!(?error, post_id, "Failed to list post images");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let mut cards = Vec::with_capacity(images.len());
-    for img in &images {
-        cards.push(card_view(&state, img, 1).await);
+        .map_err(internal)?;
+    card_html(&state, &groups, &query, 0).await.map(Html)
+}
+
+pub(crate) async fn directory(
+    State(state): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Query(query): Query<DirectoryQuery>,
+) -> Result<Html<String>, StatusCode> {
+    let artists = uri.path() == "/artists";
+    let categories = if artists {
+        state.db.gallery_sources().await
+    } else {
+        state.db.tag_categories().await
     }
-    let body = render_template("index_cards.html", context!(images => cards, eager_count => 0))
+    .map_err(internal)?;
+    let page = query.page.unwrap_or(1).max(1);
+    const SIZE: i64 = 60;
+    let mut entries = state
+        .db
+        .directory(
+            artists,
+            &query,
+            rating_limit(&headers),
+            SIZE + 1,
+            (page - 1).saturating_mul(SIZE),
+        )
         .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to render post cards");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    Ok(Html(body))
+        .map_err(internal)?;
+    let more = entries.len() > SIZE as usize;
+    entries.truncate(SIZE as usize);
+    render_template(
+        "directory.html",
+        context! { artists, query, categories, entries, page, more },
+    )
+    .await
+    .map(Html)
+    .map_err(internal)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_links_keep_filters_but_drop_pagination_and_private_preferences() {
+        let mut query: GalleryQuery = serde_urlencoded::from_str(
+            "q=sky+-rain&page=2&per_page=30&tag=a%26b&artist=R%2BD&sort=random&seed=15&trash=1",
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("fa-limit=general; fa-blur=1"),
+        );
+        query.prepare(&headers);
+        assert_eq!(query.filter.max_rating, Some(0));
+        assert!(query.blur && query.filter.trash);
+        let suffix = query.suffix().unwrap();
+        assert!(!suffix.contains("page") && !suffix.contains("blur") && !suffix.contains("limit"));
+        let mut back: GalleryQuery = serde_urlencoded::from_str(&suffix[1..]).unwrap();
+        back.prepare(&headers);
+        assert_eq!(back.filter.include, ["sky"]);
+        assert_eq!(back.filter.exclude, ["rain"]);
+        assert_eq!(back.filter.artist, "R+D");
+        assert_eq!(back.filter.tag, "a&b");
+        assert_eq!(back.filter.seed, "15");
+        assert_eq!(back.filter.sort, "random");
+        assert!(back.filter.trash);
+    }
 
     fn tags(v: &[&str]) -> Vec<String> {
         v.iter().map(|t| t.to_string()).collect()
@@ -239,14 +329,23 @@ mod tests {
 
     #[test]
     fn caps_number_of_search_tags() {
-        let many = (0..30).map(|i| format!("t{i}")).collect::<Vec<_>>().join(" ");
+        let many = (0..30)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         assert_eq!(parse_tag_query(&many).0.len(), MAX_SEARCH_TAGS);
     }
 
     #[test]
     fn thumbnail_size_scales_to_thumbnail_width() {
-        assert_eq!(thumbnail_size(Some(1200), Some(1800)), (Some(480), Some(720)));
-        assert_eq!(thumbnail_size(Some(7016), Some(4961)), (Some(480), Some(339)));
+        assert_eq!(
+            thumbnail_size(Some(1200), Some(1800)),
+            (Some(480), Some(720))
+        );
+        assert_eq!(
+            thumbnail_size(Some(7016), Some(4961)),
+            (Some(480), Some(339))
+        );
     }
 
     #[test]

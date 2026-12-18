@@ -1,5 +1,7 @@
 mod dashboard;
+mod library;
 pub use dashboard::SourceStats;
+pub use library::*;
 
 use std::path::{Path, PathBuf};
 
@@ -127,6 +129,7 @@ pub struct ImageGroupRow {
     pub asset: ImageAssetRow,
     /// Images of this post that match the filter (1 = nothing to fold).
     pub group_size: i64,
+    pub rating_rank: i64,
 }
 
 /// `SELECT ia.* FROM image_asset ia ...` restricted to images having every
@@ -139,10 +142,11 @@ fn tag_filter_sql(include: &[String], exclude: &[String]) -> String {
               JOIN tag t{i} ON it{i}.tag_id = t{i}.id AND t{i}.name = ?"
         ));
     }
+    sql.push_str(" WHERE ia.deleted_at IS NULL");
     if !exclude.is_empty() {
         let placeholders = vec!["?"; exclude.len()].join(", ");
         sql.push_str(&format!(
-            " WHERE ia.id NOT IN (
+            " AND ia.id NOT IN (
                 SELECT image_id FROM image_tag it_ex
                 JOIN tag t_ex ON it_ex.tag_id = t_ex.id
                 WHERE t_ex.name IN ({placeholders}))"
@@ -610,7 +614,7 @@ impl Db {
     }
 
     pub async fn get_image_asset_by_id(&self, id: i64) -> Result<Option<ImageAssetRow>> {
-        let row = sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE id = ?")
+        let row = sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE id = ? AND deleted_at IS NULL")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -698,7 +702,7 @@ impl Db {
     pub async fn list_image_assets(&self, page: i64, per_page: i64) -> Result<Vec<ImageAssetRow>> {
         let offset = (page - 1) * per_page;
         let rows = sqlx::query_as::<_, ImageAssetRow>(
-            "SELECT * FROM image_asset ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            "SELECT * FROM image_asset WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?",
         )
         .bind(per_page)
         .bind(offset)
@@ -741,33 +745,12 @@ impl Db {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<ImageGroupRow>> {
-        let sql = format!(
-            "WITH f AS ({filter}),
-             r AS (
-               SELECT f.*, COALESCE(f.post_id, -f.id) AS grp,
-                 COALESCE((
-                   SELECT MAX(CASE t.name WHEN 'explicit' THEN 3 WHEN 'questionable' THEN 2
-                                          WHEN 'sensitive' THEN 1 WHEN 'general' THEN 0 END)
-                   FROM image_tag it JOIN tag t ON t.id = it.tag_id
-                   WHERE it.image_id = f.id AND t.category = 'rating'
-                 ), -1) AS rating_rank
-               FROM f),
-             w AS (
-               SELECT r.*,
-                 ROW_NUMBER() OVER (PARTITION BY grp ORDER BY rating_rank DESC, id ASC) AS rn,
-                 COUNT(*) OVER (PARTITION BY grp) AS group_size,
-                 MAX(created_at) OVER (PARTITION BY grp) AS group_created,
-                 MAX(id) OVER (PARTITION BY grp) AS group_last_id
-               FROM r)
-             SELECT id, post_id, sha256, s3_key_base, filename, width, height, file_size,
-                    content_type, source_url, created_at, updated_at, group_size
-             FROM w WHERE rn = 1
-             ORDER BY group_created DESC, group_last_id DESC
-             LIMIT ? OFFSET ?",
-            filter = tag_filter_sql(include_tags, exclude_tags)
-        );
-        let q = bind_tag_filter(sqlx::query_as::<_, ImageGroupRow>(&sql), include_tags, exclude_tags);
-        Ok(q.bind(limit).bind(offset).fetch_all(&self.pool).await?)
+        let filter = GalleryFilter {
+            include: include_tags.to_vec(),
+            exclude: exclude_tags.to_vec(),
+            ..Default::default()
+        };
+        self.gallery_groups(&filter, limit, offset).await
     }
 
     /// Images of one post that match the filter, in post order.
@@ -830,21 +813,7 @@ impl Db {
     /// first, then names containing it, each by how many images use the tag.
     /// Tags no image uses are left out.
     pub async fn suggest_tags(&self, query: &str, limit: i64) -> Result<Vec<TagSuggestion>> {
-        let escaped = escape_like(query);
-        let rows = sqlx::query_as::<_, TagSuggestion>(
-            "SELECT t.name, t.category, COUNT(it.image_id) AS image_count
-             FROM tag t JOIN image_tag it ON it.tag_id = t.id
-             WHERE t.name LIKE ?1 ESCAPE '\\'
-             GROUP BY t.id
-             ORDER BY (t.name LIKE ?2 ESCAPE '\\') DESC, image_count DESC, t.name
-             LIMIT ?3",
-        )
-        .bind(format!("%{escaped}%"))
-        .bind(format!("{escaped}%"))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
+        self.visible_tag_suggestions(query, limit, None).await
     }
 
     pub async fn search_tags(&self, query: &str) -> Result<Vec<TagRow>> {
@@ -943,7 +912,8 @@ impl Db {
 
     pub async fn get_pending_tag_jobs(&self, limit: i64) -> Result<Vec<TagJobRow>> {
         let rows = sqlx::query_as::<_, TagJobRow>(
-            "SELECT * FROM tag_job WHERE status = 'uploaded' ORDER BY created_at ASC LIMIT ?",
+            "SELECT tj.* FROM tag_job tj JOIN image_asset a ON a.id = tj.image_id
+             WHERE tj.status = 'uploaded' AND a.deleted_at IS NULL ORDER BY tj.created_at ASC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -970,7 +940,7 @@ impl Db {
             "SELECT tj.id, tj.image_id, ia.s3_key_base
              FROM tag_job tj
              JOIN image_asset ia ON tj.image_id = ia.id
-             WHERE tj.status = 'uploaded'
+             WHERE tj.status = 'uploaded' AND ia.deleted_at IS NULL
              ORDER BY tj.created_at ASC
              LIMIT ?",
         )

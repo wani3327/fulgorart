@@ -1,5 +1,6 @@
 mod api;
 mod index;
+mod viewer;
 
 use std::{
     collections::HashMap,
@@ -18,7 +19,7 @@ use axum::{
 };
 use base64::Engine;
 use fulgorart_db::{Db, DbConfig};
-use fulgorart_storage::{self as storage, R2Client, R2Config};
+use fulgorart_storage::{R2Client, R2Config};
 use minijinja::{context, AutoEscape, Environment, Error, ErrorKind};
 use serde::Serialize;
 use tokio::sync::RwLock;
@@ -152,10 +153,9 @@ async fn check_auth(
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct TagView {
-    id: i64,
-    name: String,
+fn internal(error: impl std::fmt::Debug) -> StatusCode {
+    tracing::error!(?error, "Library request failed");
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
@@ -211,61 +211,17 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, St
         })
 }
 
-async fn get_image_page(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Html<String>, StatusCode> {
-    let asset = state
-        .db
-        .get_image_asset_by_id(id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    let s3_key = storage::original_key(&asset.s3_key_base);
-    let def_filename = "image".to_string();
-    let filename = asset.filename.as_ref().unwrap_or(&def_filename);
-    let url = resolve_image_url(&state, &s3_key, &asset.content_type, filename).await;
-
-    // other images of the same post, shown as a strip (current one highlighted)
-    let mut siblings = Vec::new();
-    if let Some(post_id) = asset.post_id {
-        let images = state
-            .db
-            .list_post_images(post_id, &[], &[])
-            .await
-            .unwrap_or_default();
-        if images.len() > 1 {
-            for img in &images {
-                siblings.push(index::card_view(&state, img, 1).await);
-            }
-        }
+async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, StatusCode> {
+    if !matches!(name.as_str(), "gallery.js" | "viewer.js") {
+        return Err(StatusCode::NOT_FOUND);
     }
-
-    let tags = state.db.get_image_tags(id).await.unwrap_or_default();
-    let rendered_tags = tags
-        .into_iter()
-        .map(|tag| TagView {
-            id: tag.id,
-            name: tag.name,
-        })
-        .collect::<Vec<_>>();
-
-    Ok(Html(
-        render_template(
-            "image.html",
-            context! {
-                id,
-                url,
-                tags => rendered_tags,
-                siblings,
-            },
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(?error, "Failed to render image template");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?,
+    let path = FsPath::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(name);
+    let script = tokio::fs::read_to_string(path).await.map_err(internal)?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        script,
     ))
 }
 
@@ -299,9 +255,13 @@ async fn run_app() -> anyhow::Result<()> {
         .route("/dashboard", get(get_dashboard))
         .route("/api/index/cards", get(index::get_index_cards))
         .route("/api/posts/:post_id/cards", get(index::get_post_cards))
-        .route("/image/:id", get(get_image_page))
+        .route("/assets/:name", get(get_script))
+        .route("/tags", get(index::directory))
+        .route("/artists", get(index::directory))
+        .route("/image/:id", get(viewer::image))
         .route("/api/images", get(api::list_images))
-        .route("/api/images/:id", get(api::get_image))
+        .route("/api/images/:id", get(api::get_image).delete(api::trash_image))
+        .route("/api/images/:id/restore", post(api::restore_image))
         .route("/api/images/:id/tags", post(api::add_tag))
         .route("/api/images/:id/tags/:tag_id", delete(api::delete_tag))
         .route("/api/tags", get(api::list_tags))
@@ -321,8 +281,8 @@ async fn run_app() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    async fn test_state() -> AppState {
-        let db_path = std::env::temp_dir().join(format!("fulgorart-web-test-{}.db", std::process::id()));
+    pub(super) async fn test_state() -> AppState {
+        let db_path = FsPath::new(":memory:");
         let storage = R2Client::new(&R2Config {
             bucket: "bucket".into(),
             endpoint: "https://example.invalid".into(),
@@ -332,7 +292,7 @@ mod tests {
         .await
         .unwrap();
         AppState {
-            db: Db::connect(&db_path).await.unwrap(),
+            db: Db::connect(db_path).await.unwrap(),
             storage,
             config: WebConfig { password: None, port: 0 },
             presigned_urls: Arc::new(RwLock::new(HashMap::new())),

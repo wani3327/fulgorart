@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use fulgorart_db::{ImageAssetRow, TagRow, TagSuggestion};
@@ -78,14 +78,19 @@ pub async fn add_tag(
     Path(id): Path<i64>,
     Json(body): Json<AddTagRequest>,
 ) -> Result<StatusCode, StatusCode> {
+    require_active(&state, id).await?;
+    let name = body.tag.trim();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let tag = state
         .db
-        .get_or_create_tag(&body.tag, None)
+        .get_or_create_tag(name, None)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     state
         .db
-        .insert_image_tag(id, tag.id, "manual", None)
+        .add_manual_tag(id, tag.id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::CREATED)
@@ -95,6 +100,7 @@ pub async fn delete_tag(
     State(state): State<AppState>,
     Path((image_id, tag_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, StatusCode> {
+    require_active(&state, image_id).await?;
     state
         .db
         .delete_image_tag(image_id, tag_id)
@@ -132,6 +138,7 @@ pub struct SuggestQuery {
 /// Autocomplete for the gallery search: tags matching `q`, most used first.
 pub async fn suggest_tags(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<SuggestQuery>,
 ) -> Result<Json<Vec<TagSuggestion>>, StatusCode> {
     let query = q.q.as_deref().unwrap_or("").trim();
@@ -139,9 +146,51 @@ pub async fn suggest_tags(
         return Ok(Json(Vec::new()));
     }
     let limit = q.limit.unwrap_or(8).clamp(1, 30);
-    let tags = state.db.suggest_tags(query, limit).await.map_err(|error| {
-        tracing::error!(?error, "Failed to suggest tags");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let tags = state
+        .db
+        .visible_tag_suggestions(query, limit, crate::index::rating_limit(&headers))
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "Failed to suggest tags");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     Ok(Json(tags))
+}
+
+async fn require_active(state: &AppState, id: i64) -> Result<(), StatusCode> {
+    state
+        .db
+        .get_image_asset_by_id(id)
+        .await
+        .map_err(crate::internal)?
+        .map(|_| ())
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+pub async fn trash_image(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    move_image(state, id, true).await
+}
+
+pub async fn restore_image(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(()): Json<()>,
+) -> Result<StatusCode, StatusCode> {
+    move_image(state, id, false).await
+}
+
+async fn move_image(state: AppState, id: i64, trash: bool) -> Result<StatusCode, StatusCode> {
+    if state
+        .db
+        .set_trashed(id, trash)
+        .await
+        .map_err(crate::internal)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }

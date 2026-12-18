@@ -148,9 +148,32 @@ collection totals and the latest tagging job per image. Last ingest uses the
 creation time of the newest stored image per site. A promoted image counts under its new site
 with its original creation time. Uploads in progress are counted separately.
 
-HTML templates and the stylesheet are read from `crates/web/templates` and
-`crates/web/assets/style.css` for each request, so changes are applied on the
-next request without restarting the web server.
+### Browse the library
+
+- Search for space-separated tags and prefix exclusions with `-`. Under
+  **Filters**, combine a site, artist, import dates (inclusive, UTC), minimum
+  dimensions, rating and tagging status. Sort by import time, post date,
+  pixel count or shuffle. Shuffle keeps the same order until you reshuffle
+  or submit a new search.
+- Use **Artists** or **Tags** to browse by image count or name and open a
+  matching gallery. Counts include each image in a multi-image post.
+- Click a post badge to expand its matching images. On an image page, use
+  the arrow keys or swipe to navigate within the results. Back to gallery
+  restores the search, loaded pages, expanded posts and scroll position.
+- Click the image or press `F` for full screen. Zoom with the wheel or
+  `+` and `-`, drag to pan, use `0` to fit, and press Escape to close.
+  The detail page shows available source metadata, an original post link,
+  and tag categories with WD14 scores or manual attribution.
+- **Content limit** and **Blur** are preferences saved in this browser.
+  A limit hides unrated images too. Blur covers every image without a
+  general rating until you reveal it on the detail page. Ratings depend
+  on the stored tags and may be inaccurate.
+- **Move to trash** hides one image from the gallery, dashboard and new
+  tagging batches. Open it under **Trash** to restore it. Files, tags and
+  duplicate detection are retained indefinitely. No R2 objects are removed.
+
+Templates and static assets are read from `crates/web/templates` and
+`crates/web/assets` on each request.
 
 ## CLI usage
 
