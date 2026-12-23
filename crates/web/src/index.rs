@@ -7,7 +7,7 @@ use fulgorart_storage::{self as storage};
 use minijinja::context;
 use serde::{Deserialize, Serialize};
 
-use fulgorart_db::{DirectoryQuery, GalleryFilter, ImageGroupRow};
+use fulgorart_db::{DirectoryQuery, GalleryFilter, ImageAssetRow, ImageGroupRow};
 
 use crate::{internal, render_template, resolve_image_url, AppState};
 
@@ -29,9 +29,10 @@ pub(crate) struct ImageCardView {
     /// a count badge and unfolds on click.
     group_size: i64,
     blurred: bool,
+    video: bool,
 }
 
-/// Width thumbnails are generated at (storage::R2Client::THUMBNAIL_MAX_DIMENSION).
+/// Reference width for reserving space before a preview loads.
 const THUMBNAIL_WIDTH: i64 = 480;
 
 /// Thumbnail size for an original of `width`x`height`, scaled to
@@ -126,6 +127,16 @@ fn parse_tag_query(query: &str) -> (Vec<String>, Vec<String>) {
     (include, exclude)
 }
 
+pub(crate) async fn thumbnail_url(state: &AppState, asset: &ImageAssetRow) -> String {
+    resolve_image_url(
+        state,
+        &storage::thumbnail_key(&asset.s3_key_base),
+        storage::thumbnail_content_type(&asset.content_type),
+        asset.filename.as_deref().unwrap_or("preview"),
+    )
+    .await
+}
+
 pub(crate) async fn cards(
     state: &AppState,
     groups: &[ImageGroupRow],
@@ -134,9 +145,7 @@ pub(crate) async fn cards(
     let mut cards = Vec::with_capacity(groups.len());
     for group in groups {
         let img = &group.asset;
-        let thumbnail = storage::thumbnail_key(&img.s3_key_base);
-        let filename = img.filename.as_deref().unwrap_or("image");
-        let url = resolve_image_url(state, &thumbnail, "image/webp", filename).await;
+        let url = thumbnail_url(state, img).await;
         let (width, height) = thumbnail_size(img.width, img.height);
         cards.push(ImageCardView {
             id: img.id,
@@ -146,6 +155,7 @@ pub(crate) async fn cards(
             post_id: img.post_id,
             group_size: group.group_size,
             blurred: blur && group.rating_rank != 0,
+            video: img.content_type.starts_with("video/"),
         });
     }
     cards

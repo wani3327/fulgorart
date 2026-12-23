@@ -1533,6 +1533,7 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sdk-s3",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "image",

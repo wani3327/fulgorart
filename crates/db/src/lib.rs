@@ -586,7 +586,7 @@ impl Db {
     ) -> Result<ImageAssetRow> {
         sqlx::query(
             "INSERT INTO image_asset (post_id, sha256, s3_key_base, filename, width, height, file_size, content_type, source_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(sha256) DO UPDATE SET
                 s3_key_base = excluded.s3_key_base,
                 post_id = COALESCE(image_asset.post_id, excluded.post_id),
@@ -680,6 +680,20 @@ impl Db {
 
         tx.commit().await?;
         Ok(Some(ClaimedImageUpload { asset, job }))
+    }
+
+    /// The uploading row is also the crash-recovery marker. Only completed
+    /// images become tagging jobs. Videos keep their manual tags independently.
+    pub async fn complete_upload(&self, claim: &ClaimedImageUpload) -> Result<()> {
+        if claim.asset.content_type.starts_with("video/") {
+            sqlx::query("DELETE FROM tag_job WHERE id = ? AND status = 'uploading'")
+                .bind(claim.job.id)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        } else {
+            self.update_tag_job_status(claim.job.id, "uploaded", None).await
+        }
     }
 
     /// Undo `claim_image_asset_upload_with_filename` after the upload failed:
@@ -897,23 +911,22 @@ impl Db {
     // ---- TagJob ----
 
     pub async fn insert_tag_job(&self, image_id: i64) -> Result<TagJobRow> {
-        let result = sqlx::query("INSERT INTO tag_job (image_id, status) VALUES (?, 'uploaded')")
-            .bind(image_id)
-            .execute(&self.pool)
-            .await?;
-
-        let id = result.last_insert_rowid();
-        sqlx::query_as::<_, TagJobRow>("SELECT * FROM tag_job WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Into::into)
+        sqlx::query_as::<_, TagJobRow>(
+            "INSERT INTO tag_job (image_id, status)
+             SELECT id, 'uploaded' FROM image_asset WHERE id = ? AND content_type NOT LIKE 'video/%'
+             RETURNING *",
+        )
+        .bind(image_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No image eligible for automatic tagging at id {image_id}"))
     }
 
     pub async fn get_pending_tag_jobs(&self, limit: i64) -> Result<Vec<TagJobRow>> {
         let rows = sqlx::query_as::<_, TagJobRow>(
             "SELECT tj.* FROM tag_job tj JOIN image_asset a ON a.id = tj.image_id
-             WHERE tj.status = 'uploaded' AND a.deleted_at IS NULL ORDER BY tj.created_at ASC LIMIT ?",
+             WHERE tj.status = 'uploaded' AND a.deleted_at IS NULL AND a.content_type NOT LIKE 'video/%'
+             ORDER BY tj.created_at ASC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -940,7 +953,7 @@ impl Db {
             "SELECT tj.id, tj.image_id, ia.s3_key_base
              FROM tag_job tj
              JOIN image_asset ia ON tj.image_id = ia.id
-             WHERE tj.status = 'uploaded' AND ia.deleted_at IS NULL
+             WHERE tj.status = 'uploaded' AND ia.deleted_at IS NULL AND ia.content_type NOT LIKE 'video/%'
              ORDER BY tj.created_at ASC
              LIMIT ?",
         )
@@ -1139,6 +1152,30 @@ mod tests {
         assert!(db.get_image_asset_by_id(first.asset.id).await.unwrap().is_none());
         assert!(db.get_pending_tag_jobs(10).await.unwrap().is_empty());
         assert!(claim(&db).await.is_some(), "released image can be claimed again");
+    }
+
+    #[tokio::test]
+    async fn interrupted_video_upload_resumes_without_queueing_a_tag_job() -> Result<()> {
+        let db = temp_db("video").await;
+        let claim = db.claim_image_asset_upload_with_filename(
+            None, "video", "local/video", None, None, None, None, "video/webm", None,
+        ).await?.unwrap();
+        let resumed = db.interrupted_upload("video").await?.unwrap();
+        assert_eq!(resumed.asset.id, claim.asset.id);
+        db.complete_upload(&resumed).await?;
+        assert!(db.interrupted_upload("video").await?.is_none());
+        assert!(db.image_metadata(claim.asset.id, false).await?.unwrap().1.status.is_none());
+
+        // A stray queued row must not send a video to either tagger.
+        sqlx::query("INSERT INTO tag_job (image_id, status) VALUES (?, 'uploaded')")
+            .bind(claim.asset.id).execute(&db.pool).await?;
+        let still = db.insert_image_asset(
+            None, "image", "local/image", None, None, None, "image/png", None,
+        ).await?;
+        let job = db.ensure_tag_job(still.id).await?;
+        assert_eq!(db.get_pending_tag_jobs(1).await?[0].id, job.id);
+        assert_eq!(db.get_pending_tag_jobs_with_keys(1).await?[0].image_id, still.id);
+        Ok(())
     }
 
     #[tokio::test]

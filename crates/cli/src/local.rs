@@ -7,18 +7,18 @@ use clap::Args as ClapArgs;
 use fulgorart_db::Db;
 
 use crate::import::files::{is_image, walk, Summary};
-use crate::import::{import_local_image, ImageStore, ImportAuthor, ImportImage, ImportPost};
+use crate::import::{import_local_file, video, ImportAuthor, ImportPost, MediaStore};
 
 #[derive(Debug, ClapArgs)]
 pub struct Args {
-    /// Image file or directory to scan recursively for JPEG, PNG, GIF and WebP files
+    /// Image, video or directory to scan recursively. Videos require FFmpeg and use manual tags
     path: PathBuf,
 
     /// Source site or collection
     #[arg(long, default_value = "local", value_parser = source_type)]
     source_type: String,
 
-    /// Group all inputs under this post ID (defaults to each image's SHA-256)
+    /// Group all inputs under this post ID (defaults to each file's SHA-256)
     #[arg(long, visible_alias = "post-id", value_parser = non_blank)]
     source_post_id: Option<String>,
 
@@ -96,15 +96,15 @@ fn inputs(path: &Path, summary: &mut Summary) -> Result<Vec<PathBuf>> {
         return Ok(vec![path.to_owned()]);
     }
     if !meta.is_dir() {
-        bail!("expected an image file or directory at {}", path.display());
+        bail!("expected a file or directory at {}", path.display());
     }
 
     let mut files = walk(path, |kind| kind.is_file())?;
     let total = files.len();
-    files.retain(|file| is_image(file));
+    files.retain(|file| is_image(file) || video::has_video_extension(file));
     summary.skipped_non_image = total - files.len();
     if files.is_empty() {
-        bail!("no supported images found in {}", path.display());
+        bail!("no supported images or videos found in {}", path.display());
     }
     Ok(files)
 }
@@ -121,14 +121,11 @@ async fn import_files(
     args: &Args,
     files: Vec<PathBuf>,
     db: &Db,
-    store: &dyn ImageStore,
+    store: &dyn MediaStore,
     summary: &mut Summary,
 ) -> Result<()> {
     for path in files {
-        let result = match ImportImage::read(&path, None).await {
-            Ok(image) => import_local_image(db, store, image, |sha256| args.post(sha256)).await,
-            Err(err) => Err(err),
-        };
+        let result = import_local_file(db, store, &path, |sha256| args.post(sha256)).await;
         summary.record(&path, result);
     }
     summary.finish()
@@ -137,18 +134,19 @@ async fn import_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import::{Media, Upload};
     use crate::{Cli, Commands};
     use clap::Parser;
     use std::fs;
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Store(Mutex<Vec<String>>);
+    struct Store(Mutex<Vec<Upload>>);
 
     #[async_trait::async_trait]
-    impl ImageStore for Store {
-        async fn upload_with_thumbnail(&self, key: &str, _: Vec<u8>, _: &str) -> Result<()> {
-            self.0.lock().unwrap().push(key.to_owned());
+    impl MediaStore for Store {
+        async fn upload_with_thumbnail(&self, _: &str, media: Media) -> Result<()> {
+            self.0.lock().unwrap().push(media.upload);
             Ok(())
         }
     }
@@ -250,6 +248,102 @@ mod tests {
         assert!(images.join("good.png").exists());
         assert_eq!(store.0.lock().unwrap().len(), 1);
         assert_eq!(db.get_pending_tag_jobs(10).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mixed_directory_generates_a_looping_gif_and_only_queues_the_image() -> Result<()> {
+        use image::AnimationDecoder;
+        use sha2::Digest;
+
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(&dir.path().join("test.db")).await?;
+        let store = Store::default();
+        let media = dir.path().join("media");
+        fs::create_dir_all(media.join("nested"))?;
+        let path = media.join("nested/test clip.MP4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=384x216:rate=12:duration=1",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .status()?;
+        assert!(status.success());
+        image::RgbImage::new(4, 3).save(media.join("still.png"))?;
+        let flags = ["--author", "Ada", "--post-id", "album"];
+        let summary = import(&db, &store, &media, &flags).await?;
+        assert_eq!(summary.uploaded, 2);
+        let assets = db.list_image_assets(1, 10).await?;
+        let movie = assets
+            .iter()
+            .find(|a| a.content_type == "video/mp4")
+            .unwrap();
+        let still = assets
+            .iter()
+            .find(|a| a.content_type == "image/png")
+            .unwrap();
+        assert_eq!(movie.post_id, still.post_id);
+        assert_eq!((movie.width, movie.height), (Some(384), Some(216)));
+        let original = fs::read(&path)?;
+        assert_eq!(movie.file_size, Some(original.len() as i64));
+        assert_eq!(movie.sha256, hex::encode(sha2::Sha256::digest(&original)));
+        let (_, meta) = db.image_metadata(movie.id, false).await?.unwrap();
+        assert_eq!(meta.artist.as_deref(), Some("Ada"));
+        assert!(meta.status.is_none());
+        let jobs = db.get_pending_tag_jobs_with_keys(10).await?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].image_id, still.id);
+        assert!(db.ensure_tag_job(movie.id).await.is_err());
+
+        let tag = db.get_or_create_tag("motion", None).await?;
+        db.add_manual_tag(movie.id, tag.id).await?;
+        assert_eq!(import(&db, &store, &path, &flags).await?.duplicates, 1);
+        assert_eq!(db.image_tag_details(movie.id).await?[0].source, "manual");
+        assert_eq!(db.get_pending_tag_jobs(10).await?.len(), 1);
+        let uploads = store.0.lock().unwrap();
+        assert_eq!(uploads.len(), 2);
+        let gif = uploads
+            .iter()
+            .find_map(|upload| match upload {
+                Upload::Video {
+                    path: original,
+                    gif,
+                } => {
+                    assert_eq!(original, &path.canonicalize().unwrap());
+                    Some(gif)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(gif.windows(11).any(|s| s == b"NETSCAPE2.0"));
+        let frames = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(gif))?
+            .into_frames()
+            .collect_frames()?;
+        assert!((2..=24).contains(&frames.len()));
+        assert_eq!(frames[0].buffer().dimensions(), (320, 180));
+        assert_ne!(frames[0].buffer(), frames.last().unwrap().buffer());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_video_does_not_claim_an_asset_or_upload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(&dir.path().join("test.db")).await?;
+        let store = Store::default();
+        let path = dir.path().join("broken.webm");
+        fs::write(&path, b"not a video")?;
+        assert!(import(&db, &store, &path, &[]).await.is_err());
+        assert!(db.list_image_assets(1, 10).await?.is_empty());
+        assert!(db.get_pending_tag_jobs(10).await?.is_empty());
+        assert!(store.0.lock().unwrap().is_empty());
+        assert!(path.exists());
         Ok(())
     }
 

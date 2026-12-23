@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use aws_sdk_s3::primitives::ByteStream;
-use image::ImageFormat;
+use base64::Engine;
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::instrument;
 
@@ -94,11 +95,23 @@ impl R2Client {
 
     #[instrument(skip(self, data))]
     pub async fn upload(&self, key: &str, data: Vec<u8>, content_type: &str) -> Result<()> {
+        self.put(key, ByteStream::from(data), content_type, None)
+            .await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: ByteStream,
+        content_type: &str,
+        sha256: Option<String>,
+    ) -> Result<()> {
         self.client
             .put_object()
             .bucket(&self.bucket)
             .key(key)
-            .body(ByteStream::from(data))
+            .body(body)
+            .set_checksum_sha256(sha256)
             .content_type(content_type)
             .send()
             .await?;
@@ -117,10 +130,42 @@ impl R2Client {
         let thumbnail_data = Self::build_thumbnail_webp(&data)?;
 
         self.upload(&original_key, data, content_type).await?;
-        self.upload(&thumbnail_key, thumbnail_data, "image/webp")
-            .await?;
+        self.upload(
+            &thumbnail_key,
+            thumbnail_data,
+            thumbnail_content_type(content_type),
+        )
+        .await?;
 
         Ok(())
+    }
+
+    /// Stream the original directly from disk, including on SDK retries.
+    pub async fn upload_video_with_thumbnail(
+        &self,
+        key_base: &str,
+        path: &Path,
+        content_type: &str,
+        gif: Vec<u8>,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        let stream = ByteStream::from_path(path).await?;
+        // Supply the digest up front so R2 can verify the file has not changed
+        // since import and the SDK need not send a streaming checksum trailer.
+        let checksum = base64::engine::general_purpose::STANDARD.encode(digest);
+        self.put(
+            &original_key(key_base),
+            stream,
+            content_type,
+            Some(checksum),
+        )
+        .await?;
+        self.upload(
+            &thumbnail_key(key_base),
+            gif,
+            thumbnail_content_type(content_type),
+        )
+        .await
     }
 
     pub fn object_url(&self, key: &str) -> String {
@@ -140,6 +185,31 @@ impl R2Client {
         content_type: &str,
         filename: &str,
     ) -> Result<String> {
+        self.presigned_url(
+            key,
+            ttl,
+            content_type,
+            &format!(r#"attachment; filename="{filename}""#),
+        )
+        .await
+    }
+
+    pub async fn presigned_playback_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        content_type: &str,
+    ) -> Result<String> {
+        self.presigned_url(key, ttl, content_type, "inline").await
+    }
+
+    async fn presigned_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        content_type: &str,
+        disposition: &str,
+    ) -> Result<String> {
         let presigning_config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)?;
         let presigned_request = self
             .client
@@ -148,7 +218,7 @@ impl R2Client {
             .key(key)
             .response_cache_control(format!("public, max-age={}", ttl.as_secs()))
             .response_content_type(content_type)
-            .response_content_disposition(format!(r#"attachment; filename="{filename}""#))
+            .response_content_disposition(disposition)
             .presigned(presigning_config)
             .await
             .with_context(|| format!("Failed to presign object URL for key {key}"))?;
@@ -183,4 +253,12 @@ pub fn original_key(key_base: &str) -> String {
 
 pub fn thumbnail_key(key_base: &str) -> String {
     format!("{key_base}/thumbnail")
+}
+
+pub fn thumbnail_content_type(original: &str) -> &'static str {
+    if original.starts_with("video/") {
+        "image/gif"
+    } else {
+        "image/webp"
+    }
 }

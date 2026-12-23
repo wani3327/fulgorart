@@ -4,7 +4,8 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <link rel="stylesheet" href="/style.css"/>
-<title>{% if hidden %}Hidden image{% else %}{{ meta.title or ("Image #" ~ id) }}{% endif %} · FulgorArt</title>
+{% set kind = "Video" if playback else "Image" %}
+<title>{% if hidden %}Hidden item{% else %}{{ meta.title or (kind ~ " #" ~ id) }}{% endif %} · FulgorArt</title>
 </head>
 {% if hidden %}
 <body>
@@ -33,10 +34,22 @@
   <div class="detail-grid">
     <div class="artwork">
       <section class="image-panel image-frame" id="frame">
+        {% if playback %}
+        {% if blurred %}
+        <button type="button" id="open-viewer" aria-label="Reveal video">
+          <img class="blurred" src="{{ poster }}" alt=""/>
+          <span>Reveal video</span>
+        </button>
+        {% endif %}
+        <video id="video-player" {% if blurred %}hidden {% endif %}controls playsinline preload="none" poster="{{ poster }}" src="{{ playback }}" aria-label="{{ meta.title or asset.filename or ('Video #' ~ id) }}">
+          Your browser cannot play this video. <a href="{{ url }}">Download the original</a>.
+        </video>
+        {% else %}
         <button type="button" id="open-viewer" aria-label="{{ 'Reveal image' if blurred else 'Open full-screen viewer' }}">
           <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
           <span>{{ "Reveal image" if blurred else "Full screen" }}</span>
         </button>
+        {% endif %}
       </section>
       {% if siblings %}
       <section class="image-panel">
@@ -44,7 +57,7 @@
         <div class="sibling-strip">
           {% for sib in siblings %}
           <a href="/image/{{ sib.id }}{{ suffix }}" class="sibling{% if sib.id == id %} current{% endif %}"{% if sib.id == id %} aria-current="page"{% endif %}>
-            <img {% if sib.blurred %}class="blurred"{% endif %} src="{{ sib.url }}" loading="lazy" alt="Image {{ sib.id }}"/>
+            <img {% if sib.blurred %}class="blurred"{% endif %} src="{{ sib.url }}" loading="lazy" alt="{{ 'Video' if sib.video else 'Image' }} {{ sib.id }}"/>
           </a>
           {% endfor %}
         </div>
@@ -53,7 +66,7 @@
     </div>
     <aside class="image-panel metadata">
       <p class="app-subtitle">{{ (meta.source_type or "Local")|capitalize }} · #{{ id }}</p>
-      <h1>{{ meta.title or asset.filename or ("Image #" ~ id) }}</h1>
+      <h1>{{ meta.title or asset.filename or (kind ~ " #" ~ id) }}</h1>
       {% if meta.author_id %}
       <a class="artist" href="/?author={{ meta.author_id }}">{{ meta.artist or "Unknown artist" }} →</a>
       {% endif %}
@@ -65,14 +78,14 @@
         {% if size %}<dt>File size</dt><dd>{{ size }}</dd>{% endif %}
         {% if meta.uploaded_at %}<dt>Posted</dt><dd>{{ meta.uploaded_at }}</dd>{% endif %}
         <dt>Imported</dt><dd>{{ asset.created_at }} UTC</dd>
-        <dt>Tagging</dt><dd>{{ "Queued" if meta.status == "uploaded" else (meta.status or "No job")|capitalize }}</dd>
+        <dt>Tagging</dt><dd>{% if playback %}Manual only{% else %}{{ "Queued" if meta.status == "uploaded" else (meta.status or "No job")|capitalize }}{% endif %}</dd>
         {% if trash %}<dt>Deleted</dt><dd>{{ meta.deleted_at }} UTC</dd>{% endif %}
       </dl>
       <div class="controls">
         {% if meta.source_post_url %}<a href="{{ meta.source_post_url }}" target="_blank" rel="noopener noreferrer">Original post</a>{% endif %}
         <a class="download" href="{{ url }}" download rel="noreferrer">Download original</a>
       </div>
-      <button type="button" id="move-image" class="{{ 'restore' if trash else 'danger' }}">{{ "Restore image" if trash else "Move to trash" }}</button>
+      <button type="button" id="move-image" class="{{ 'restore' if trash else 'danger' }}">{{ ("Restore " ~ (kind|lower)) if trash else "Move to trash" }}</button>
     </aside>
   </div>
   <p id="feedback" role="alert" hidden></p>
@@ -103,6 +116,7 @@
   </section>
 </main>
 
+{% if not playback %}
 <dialog id="viewer" aria-label="Full-screen image viewer">
   <div id="canvas"><img id="zoom-image" draggable="false" alt="{{ meta.title or ('Image #' ~ id) }}"/></div>
   <div class="viewer-tools controls">
@@ -116,6 +130,7 @@
     <button id="close">Close</button>
   </div>
 </dialog>
+{% endif %}
 <script src="/assets/viewer.js"></script>
 {% endif %}
 </body>

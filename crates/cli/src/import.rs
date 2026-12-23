@@ -1,8 +1,11 @@
-//! Storing one image: the shared path for every importer (`gallery-dl`,
+//! Storing one item: the shared path for every importer (`gallery-dl`,
 //! `ingestor x`, `local`): decode check, dedup by sha256, post/author rows, R2
-//! upload with thumbnail, tag job.
+//! upload with thumbnail, automatic tagging for images only.
 
 pub(crate) mod files;
+pub(crate) mod video;
+
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -11,16 +14,27 @@ use fulgorart_storage::R2Client;
 use image::GenericImageView;
 use sha2::Digest;
 
-/// Where image bytes go. R2 in production; tests use a fake.
+/// Keep video originals on disk throughout the import.
+pub(crate) enum Upload {
+    Image(Vec<u8>),
+    Video { path: PathBuf, gif: Vec<u8> },
+}
+
+/// Where originals and previews go. R2 in production, a fake in tests.
 #[async_trait]
-pub(crate) trait ImageStore: Send + Sync {
-    async fn upload_with_thumbnail(&self, key_base: &str, data: Vec<u8>, content_type: &str) -> Result<()>;
+pub(crate) trait MediaStore: Send + Sync {
+    async fn upload_with_thumbnail(&self, key_base: &str, media: Media) -> Result<()>;
 }
 
 #[async_trait]
-impl ImageStore for R2Client {
-    async fn upload_with_thumbnail(&self, key_base: &str, data: Vec<u8>, content_type: &str) -> Result<()> {
-        R2Client::upload_with_thumbnail(self, key_base, data, content_type).await
+impl MediaStore for R2Client {
+    async fn upload_with_thumbnail(&self, key_base: &str, media: Media) -> Result<()> {
+        match media.upload {
+            Upload::Image(bytes) => self.upload_with_thumbnail(key_base, bytes, media.content_type).await,
+            Upload::Video { path, gif } => {
+                self.upload_video_with_thumbnail(key_base, &path, media.content_type, gif, media.digest).await
+            }
+        }
     }
 }
 
@@ -60,68 +74,91 @@ pub(crate) enum ImportOutcome {
     Uploaded { image_id: i64, key: String },
     /// Same bytes are already stored (sha256), possibly under another post.
     Duplicate { sha256: String, promoted: bool },
-    /// Not stored: the file isn't a decodable image (e.g. truncated download).
+    /// The file could not be decoded.
     /// Nothing was written; fix the file and import again.
     Rejected(String),
 }
 
-/// Store one image. An `Err` means the upload (or the DB) failed; the claim is
-/// released first, so importing the same file again retries it.
+/// The metadata and bytes needed to claim and store a validated file.
+pub(crate) struct Media {
+    pub(crate) upload: Upload,
+    digest: [u8; 32],
+    filename: String,
+    source_url: Option<String>,
+    width: u32,
+    height: u32,
+    file_size: u64,
+    content_type: &'static str,
+}
+
+impl Media {
+    fn image(image: ImportImage) -> image::ImageResult<Self> {
+        let format = image::guess_format(&image.data)?;
+        let (width, height) = image::load_from_memory_with_format(&image.data, format)?.dimensions();
+        Ok(Self {
+            digest: sha2::Sha256::digest(&image.data).into(),
+            file_size: image.data.len() as u64,
+            upload: Upload::Image(image.data),
+            filename: image.filename,
+            source_url: image.source_url,
+            width,
+            height,
+            content_type: format.to_mime_type(),
+        })
+    }
+}
+
 pub(crate) async fn import_image(
     db: &Db,
-    store: &dyn ImageStore,
+    store: &dyn MediaStore,
     post: &ImportPost,
     image: ImportImage,
 ) -> Result<ImportOutcome> {
-    let digest = sha2::Sha256::digest(&image.data);
-    let key = R2Client::canonical_key_base(&post.source_type, &image.filename);
-    store_image(db, store, post, image, digest.into(), &key).await
-}
-
-/// Local files have no provider-assigned names. Use the content hash for
-/// storage so different files with the same name can never overwrite each other.
-pub(crate) async fn import_local_image(
-    db: &Db,
-    store: &dyn ImageStore,
-    image: ImportImage,
-    make_post: impl FnOnce(&str) -> ImportPost,
-) -> Result<ImportOutcome> {
-    let digest = sha2::Sha256::digest(&image.data);
-    let sha256 = hex::encode(digest);
-    let post = make_post(&sha256);
-    let key = R2Client::canonical_key_base(&post.source_type, &sha256);
-    store_image(db, store, &post, image, digest.into(), &key).await
-}
-
-async fn store_image(
-    db: &Db,
-    store: &dyn ImageStore,
-    post: &ImportPost,
-    image: ImportImage,
-    digest: [u8; 32],
-    key: &str,
-) -> Result<ImportOutcome> {
-    // Decode before touching the DB: a truncated or non-image file would
-    // otherwise be uploaded and only fail later at thumbnail or tagging time.
-    let decoded = match image::load_from_memory(&image.data) {
-        Ok(decoded) => decoded,
+    let media = match Media::image(image) {
+        Ok(media) => media,
         Err(error) => return Ok(ImportOutcome::Rejected(format!("not a decodable image: {error}"))),
     };
-    let (width, height) = decoded.dimensions();
-    drop(decoded);
-    let content_type = image::guess_format(&image.data)
-        .map(|format| format.to_mime_type())
-        .unwrap_or("application/octet-stream")
-        .to_owned();
-    let sha256 = hex::encode(digest);
+    let key = R2Client::canonical_key_base(&post.source_type, &media.filename);
+    store_media(db, store, post, media, &key).await
+}
 
+/// Use the content hash for local storage so files with the same name in
+/// different folders can never overwrite each other.
+pub(crate) async fn import_local_file(
+    db: &Db,
+    store: &dyn MediaStore,
+    path: &Path,
+    make_post: impl FnOnce(&str) -> ImportPost,
+) -> Result<ImportOutcome> {
+    let media = if video::is_video_input(path).await? {
+        video::prepare(path).await?
+    } else {
+        match Media::image(ImportImage::read(path, None).await?) {
+            Ok(media) => media,
+            Err(error) => return Ok(ImportOutcome::Rejected(format!("not a decodable image: {error}"))),
+        }
+    };
+    let sha256 = hex::encode(media.digest);
+    let post = make_post(&sha256);
+    let key = R2Client::canonical_key_base(&post.source_type, &sha256);
+    store_media(db, store, &post, media, &key).await
+}
+
+async fn store_media(
+    db: &Db,
+    store: &dyn MediaStore,
+    post: &ImportPost,
+    media: Media,
+    key: &str,
+) -> Result<ImportOutcome> {
+    let sha256 = hex::encode(media.digest);
     let author = post.author.as_ref().map(|a| GalleryImportAuthorArgs {
         source_author_id: &a.source_author_id,
         name: a.name.as_deref(),
         url: a.url.as_deref(),
         profile_url: a.profile_url.as_deref(),
     });
-    let _lock = db.lock_upload(digest[0]).await.context("Could not acquire the database upload lock")?;
+    let _lock = db.lock_upload(media.digest[0]).await.context("Could not acquire the database upload lock")?;
     let claimed = db
         .claim_gallery_image_upload(
             &GalleryImportPostArgs {
@@ -137,12 +174,12 @@ async fn store_image(
             &GalleryImportImageArgs {
                 sha256: &sha256,
                 s3_key_base: key,
-                filename: Some(&image.filename),
-                width: Some(width as i64),
-                height: Some(height as i64),
-                file_size: Some(image.data.len() as i64),
-                content_type: &content_type,
-                source_url: image.source_url.as_deref(),
+                filename: Some(&media.filename),
+                width: Some(media.width as i64),
+                height: Some(media.height as i64),
+                file_size: Some(media.file_size as i64),
+                content_type: media.content_type,
+                source_url: media.source_url.as_deref(),
             },
         )
         .await?;
@@ -160,9 +197,9 @@ async fn store_image(
     };
     let key = claimed.asset.s3_key_base.clone();
 
-    match store.upload_with_thumbnail(&key, image.data, &content_type).await {
+    match store.upload_with_thumbnail(&key, media).await {
         Ok(()) => {
-            db.update_tag_job_status(claimed.job.id, "uploaded", None).await?;
+            db.complete_upload(&claimed).await?;
             Ok(ImportOutcome::Uploaded {
                 image_id: claimed.asset.id,
                 key,
@@ -190,8 +227,8 @@ mod tests {
     }
 
     #[async_trait]
-    impl ImageStore for FakeStore {
-        async fn upload_with_thumbnail(&self, key_base: &str, _data: Vec<u8>, _content_type: &str) -> Result<()> {
+    impl MediaStore for FakeStore {
+        async fn upload_with_thumbnail(&self, key_base: &str, _media: Media) -> Result<()> {
             if *self.fail.lock().unwrap() {
                 anyhow::bail!("simulated R2 outage");
             }

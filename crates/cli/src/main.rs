@@ -23,7 +23,7 @@ enum Commands {
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
     GalleryDl(gallery_dl_tool::Args),
-    /// Import a local image or directory without gallery-dl metadata
+    /// Import local images or videos without gallery-dl metadata
     Local(local::Args),
     /// Import images from posts you liked on a service (e.g. `ingestor x`)
     Ingestor(ingestor::Args),

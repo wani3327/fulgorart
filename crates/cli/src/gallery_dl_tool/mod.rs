@@ -19,7 +19,7 @@ use fulgorart_storage::R2Client;
 use serde_json::Value;
 
 use crate::import::files::{is_image, walk, Summary};
-use crate::import::{self, ImageStore, ImportImage, ImportOutcome};
+use crate::import::{self, ImportImage, ImportOutcome, MediaStore};
 
 #[derive(Debug, Clone, ClapArgs)]
 pub struct Args {
@@ -67,7 +67,7 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
 
 async fn import_items(
     db: &Db,
-    store: Arc<dyn ImageStore>,
+    store: Arc<dyn MediaStore>,
     items: Vec<WorkItem>,
     concurrency: NonZeroUsize,
     remove_imported: bool,
@@ -102,7 +102,7 @@ async fn import_items(
     summary.finish()
 }
 
-async fn import_file(db: &Db, store: &dyn ImageStore, item: &WorkItem) -> Result<ImportOutcome> {
+async fn import_file(db: &Db, store: &dyn MediaStore, item: &WorkItem) -> Result<ImportOutcome> {
     let image = ImportImage::read(&item.path, item.entry.source_url.clone()).await?;
     import::import_image(db, store, &item.entry.post, image).await
 }
@@ -229,8 +229,8 @@ mod tests {
         struct Store(tokio::sync::Barrier);
 
         #[async_trait::async_trait]
-        impl ImageStore for Store {
-            async fn upload_with_thumbnail(&self, _: &str, _: Vec<u8>, _: &str) -> Result<()> {
+        impl MediaStore for Store {
+            async fn upload_with_thumbnail(&self, _: &str, _: crate::import::Media) -> Result<()> {
                 // Neither upload can finish until both distinct images reach storage.
                 self.0.wait().await;
                 Ok(())

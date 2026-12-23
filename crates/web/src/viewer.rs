@@ -7,7 +7,7 @@ use fulgorart_storage::original_key;
 use minijinja::context;
 
 use crate::{
-    index::{cards, GalleryQuery},
+    index::{cards, thumbnail_url, GalleryQuery},
     internal, render_template, resolve_image_url, AppState,
 };
 
@@ -38,13 +38,27 @@ pub async fn image(
     meta.source_post_url = meta
         .source_post_url
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
+    let original = original_key(&asset.s3_key_base);
     let url = resolve_image_url(
         &state,
-        &original_key(&asset.s3_key_base),
+        &original,
         &asset.content_type,
         asset.filename.as_deref().unwrap_or("image"),
     )
     .await;
+    // The download URL has attachment disposition. Sign an inline URL for
+    // playback separately so it cannot replace the cached download link.
+    let (playback, poster) = if asset.content_type.starts_with("video/") {
+        let ttl = std::time::Duration::from_secs(crate::IMAGE_URL_TTL_SECS);
+        let stream = state
+            .storage
+            .presigned_playback_url(&original, ttl, &asset.content_type)
+            .await
+            .map_err(internal)?;
+        (Some(stream), Some(thumbnail_url(&state, &asset).await))
+    } else {
+        (None, None)
+    };
     let tags = state.db.image_tag_details(id).await.map_err(internal)?;
     let (previous, next) = state
         .db
@@ -75,7 +89,7 @@ pub async fn image(
     render_template(
         "image.html",
         context! {
-            id, asset, meta, size, url, tags, siblings, previous, next, suffix => query.suffix()?,
+            id, asset, meta, size, url, playback, poster, tags, siblings, previous, next, suffix => query.suffix()?,
             blurred => query.blur && meta.rating_rank != 0, trash => filter.trash,
         },
     )
@@ -88,6 +102,70 @@ pub async fn image(
 mod tests {
     use super::*;
     use fulgorart_db::GalleryImportPostArgs;
+
+    #[tokio::test]
+    async fn video_uses_gif_cards_inline_playback_and_manual_tags() -> anyhow::Result<()> {
+        let state = crate::tests::test_state().await;
+        let asset = state
+            .db
+            .insert_image_asset(
+                None,
+                "movie",
+                "local/clip",
+                Some(640),
+                Some(360),
+                Some(34000),
+                "video/mp4",
+                None,
+            )
+            .await?;
+        let request = serde_json::from_value(serde_json::json!({"tag": "action"}))?;
+        let status = crate::api::add_tag(State(state.clone()), Path(asset.id), axum::Json(request))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let tag = state.db.image_tag_details(asset.id).await?.pop().unwrap();
+        assert_eq!(tag.source, "manual");
+        let gallery = crate::index::get_index(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(GalleryQuery::default()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(gallery.contains("image%2Fgif"));
+        assert!(gallery.contains("video-badge"));
+        let render = |headers| {
+            image(
+                State(state.clone()),
+                Path(asset.id),
+                headers,
+                Query(GalleryQuery::default()),
+            )
+        };
+        let html = render(HeaderMap::new()).await.unwrap().0;
+        assert!(html.contains("<video") && html.contains("controls playsinline"));
+        assert!(html.contains("response-content-disposition=inline"));
+        assert!(html.contains("response-content-disposition=attachment"));
+        assert!(html.contains("image%2Fgif"));
+        assert!(html.contains("Manual only"));
+        assert!(html.contains("id=\"add-tag\"") && html.contains("Remove action"));
+        assert!(!html.contains("zoom-image"));
+        let status = crate::api::delete_tag(State(state.clone()), Path((asset.id, tag.id)))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(state.db.image_tag_details(asset.id).await?.is_empty());
+        let mut headers = HeaderMap::new();
+        headers.insert(http::header::COOKIE, "fa-blur=1".parse()?);
+        let blurred = render(headers.clone()).await.unwrap().0;
+        assert!(blurred.contains("Reveal video") && blurred.contains("hidden controls"));
+        headers.insert(http::header::COOKIE, "fa-limit=general".parse()?);
+        let hidden = render(headers).await.unwrap().0;
+        assert!(!hidden.contains("<video") && !hidden.contains("X-Amz"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn detail_escapes_metadata_and_preserves_tag_confidence() -> anyhow::Result<()> {
