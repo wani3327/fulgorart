@@ -45,6 +45,7 @@ pub async fn image(
         asset.filename.as_deref().unwrap_or("image"),
     )
     .await;
+    let artist = crate::artist::get(&state.db, meta.author_id).await?;
     let tags = state.db.image_tag_details(id).await.map_err(internal)?;
     let (previous, next) = state
         .db
@@ -75,7 +76,7 @@ pub async fn image(
     render_template(
         "image.html",
         context! {
-            id, asset, meta, size, url, tags, siblings, previous, next, suffix => query.suffix()?,
+            id, asset, meta, artist, size, url, tags, siblings, previous, next, suffix => query.suffix()?,
             blurred => query.blur && meta.rating_rank != 0, trash => filter.trash,
         },
     )

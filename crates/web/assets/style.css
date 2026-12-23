@@ -363,20 +363,51 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   gap: 0.8rem;
   margin-bottom: 1.8rem;
 }
-.directory a {
+.directory-entry {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 0.8rem;
-  padding: 1rem 1.2rem;
-  overflow-wrap: anywhere;
-  font-weight: 600;
-  color: var(--ink);
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-.directory a:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.directory-entry:is(:hover, :focus-within) { border-color: var(--accent); }
+.directory-local {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  color: var(--ink);
+}
+.directory-local:has(+ .profile-link) { display: block; }
+.directory-local .image-count { display: block; }
+.directory-local:hover { color: var(--accent); text-decoration: none; }
+.profile-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.profile-link::after {
+  content: "";
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: none;
+  background: currentColor;
+  mask: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' fill='none' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3h7v7m0-7L10 14M10 5H4v15h15v-6'/%3E%3C/svg%3E");
+}
+.directory-entry .profile-link {
+  max-width: 45%;
+  border-left: 1px solid var(--line);
+  padding: 0.65rem 1rem;
+}
 .directory small { display: block; margin-top: 0.12rem; font-weight: 400; }
 .directory + nav { justify-content: center; }
 
