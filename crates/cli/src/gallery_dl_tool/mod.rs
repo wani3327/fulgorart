@@ -12,16 +12,14 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use fulgorart_db::Db;
 use fulgorart_storage::R2Client;
 use serde_json::Value;
 
+use crate::import::files::{is_image, walk, Summary};
 use crate::import::{self, ImageStore, ImportImage, ImportOutcome};
-
-/// Extensions imported as images; anything else (zip, mp4, ...) is skipped.
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
 
 #[derive(Debug, Clone, ClapArgs)]
 pub struct Args {
@@ -45,17 +43,6 @@ struct WorkItem {
     path: PathBuf,
     sidecar: Option<PathBuf>,
     entry: metadata::Entry,
-}
-
-#[derive(Debug, Default)]
-struct Summary {
-    uploaded: usize,
-    duplicates: usize,
-    promoted: usize,
-    rejected: usize,
-    failed: usize,
-    no_metadata: usize,
-    skipped_non_image: usize,
 }
 
 pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
@@ -109,70 +96,15 @@ async fn import_items(
                 remove_file(&sidecar);
             }
         }
-        match result {
-            Ok(ImportOutcome::Uploaded { image_id, key }) => {
-                summary.uploaded += 1;
-                println!("uploaded path={} image_id={image_id} key={key}", path.display());
-            }
-            Ok(ImportOutcome::Duplicate { sha256, promoted: true }) => {
-                summary.promoted += 1;
-                println!("promoted path={} sha256={sha256}", path.display());
-            }
-            Ok(ImportOutcome::Duplicate { sha256, promoted: false }) => {
-                summary.duplicates += 1;
-                println!("skipped_duplicate path={} sha256={sha256}", path.display());
-            }
-            Ok(ImportOutcome::Rejected(reason)) => {
-                summary.rejected += 1;
-                eprintln!("rejected path={} reason={reason}", path.display());
-            }
-            Err(error) => {
-                summary.failed += 1;
-                eprintln!("failed path={} error={error:#}", path.display());
-            }
-        }
+        summary.record(&path, result);
     }
 
-    println!(
-        "uploaded={} duplicates={} promoted={} rejected={} failed={} no_metadata={} skipped_non_image={}",
-        summary.uploaded,
-        summary.duplicates,
-        summary.promoted,
-        summary.rejected,
-        summary.failed,
-        summary.no_metadata,
-        summary.skipped_non_image
-    );
-    if summary.rejected + summary.failed + summary.no_metadata > 0 {
-        bail!(
-            "{} file(s) not imported; they were left in place (failed uploads are retried on the next run)",
-            summary.rejected + summary.failed + summary.no_metadata
-        );
-    }
-    Ok(())
+    summary.finish()
 }
 
 async fn import_file(db: &Db, store: &dyn ImageStore, item: &WorkItem) -> Result<ImportOutcome> {
-    let data = tokio::fs::read(&item.path)
-        .await
-        .with_context(|| format!("read {}", item.path.display()))?;
-    let filename = item
-        .path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("file name is not UTF-8")?
-        .to_owned();
-    import::import_image(
-        db,
-        store,
-        &item.entry.post,
-        ImportImage {
-            data,
-            filename,
-            source_url: item.entry.source_url.clone(),
-        },
-    )
-    .await
+    let image = ImportImage::read(&item.path, item.entry.source_url.clone()).await?;
+    import::import_image(db, store, &item.entry.post, image).await
 }
 
 fn remove_file(path: &Path) {
@@ -181,36 +113,11 @@ fn remove_file(path: &Path) {
     }
 }
 
-fn is_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-}
-
-/// Every file under `dir`, recursively.
-fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).with_context(|| format!("Failed to read directory '{}'", dir.display()))? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                pending.push(path);
-            } else {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 /// Sidecar mode: each image `x.png` needs `x.png.json` (gallery-dl's
 /// `--write-metadata` naming) or `x.json` next to it.
 fn items_from_sidecars(dir: &Path, summary: &mut Summary) -> Result<Vec<WorkItem>> {
     let mut items = Vec::new();
-    for path in walk(dir)? {
+    for path in walk(dir, |_| true)? {
         if path.extension().is_some_and(|e| e == "json") {
             continue;
         }
@@ -250,7 +157,7 @@ fn items_from_sidecars(dir: &Path, summary: &mut Summary) -> Result<Vec<WorkItem
 /// already imported and removed) are ignored.
 fn items_from_dump(dir: &Path, json: &str, summary: &mut Summary) -> Result<Vec<WorkItem>> {
     let messages: Vec<Value> = serde_json::from_str(json).context("Failed to parse gallery-dl JSON")?;
-    let files: HashMap<String, PathBuf> = walk(dir)?
+    let files: HashMap<String, PathBuf> = walk(dir, |_| true)?
         .into_iter()
         .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p)))
         .collect();

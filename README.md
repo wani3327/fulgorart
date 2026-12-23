@@ -177,14 +177,42 @@ Templates and static assets are read from `crates/web/templates` and
 
 ## CLI usage
 
+### Import local images
+
+Pass a file or folder to `cli local`. No metadata files are needed. For a
+native build, use `cargo run --bin fulgorart-cli -- local` with the same arguments.
+
 ```bash
-# Register a local image into DB + R2 and queue a tag job
-cargo run --bin fulgorart-cli -- upload-tool \
-  --file photo.jpg \
+cli local ./photo.jpg --author "Ada" --title "Morning light"
+cli local ./images
+
+# Import a multi-image post with its original source information
+cli local ./pages \
   --source-type pixiv \
   --source-post-id 12345 \
-  --source-post-url https://www.pixiv.net/artworks/12345
+  --source-post-url https://www.pixiv.net/artworks/12345 \
+  --author-id 42 --author-name "Ada" --caption "Two sketches"
 
+# With Docker Compose, mount your images read-only
+docker compose run --rm -v "$PWD/images:/images:ro" cli local /images
+```
+
+The CLI scans folders recursively for JPEG, PNG, GIF and WebP files. It checks
+an explicit file by its contents, even if it has no extension. Originals stay
+on disk. Each new image goes to R2 with a thumbnail and gets a SQLite record
+and a pending tag job. If a file fails, the CLI continues with the remaining
+images and exits with an error.
+
+All metadata flags are optional and apply to the whole command. By default,
+each distinct image gets its own post under `local`, using its SHA-256 as the
+post ID. Supply `--post-id` to group files into one post and `--post-url` to
+link to the original. An author name doubles as the author ID unless you
+provide `--author-id`. Reusing a source and post ID keeps the existing post's
+metadata.
+
+### Other commands
+
+```bash
 # Process pending tag jobs with local WD14
 cargo run --bin fulgorart-cli -- tagger-tool --batch-size 20
 

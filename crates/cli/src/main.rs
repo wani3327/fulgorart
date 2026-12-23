@@ -6,6 +6,7 @@ use fulgorart_storage::{R2Client, R2Config};
 mod gallery_dl_tool;
 mod import;
 mod ingestor;
+mod local;
 mod remote_tagger_tool;
 mod tagger_tool;
 
@@ -22,6 +23,8 @@ enum Commands {
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
     GalleryDl(gallery_dl_tool::Args),
+    /// Import a local image or directory without gallery-dl metadata
+    Local(local::Args),
     /// Import images from posts you liked on a service (e.g. `ingestor x`)
     Ingestor(ingestor::Args),
     /// Process uploaded tag jobs on the Cloud Run tagger job
@@ -63,6 +66,7 @@ async fn run_app() -> Result<()> {
             let r2 = connect_r2().await?;
             gallery_dl_tool::run(args, &db, &r2).await?;
         }
+        Commands::Local(args) => local::run(args).await?,
         Commands::Ingestor(args) => ingestor::run(args).await?,
         Commands::RemoteTagger(args) => {
             let db = connect_db().await?;

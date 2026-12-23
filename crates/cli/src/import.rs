@@ -1,6 +1,8 @@
 //! Storing one image: the shared path for every importer (`gallery-dl`,
-//! `ingestor x`, ...): decode check, dedup by sha256, post/author rows, R2
+//! `ingestor x`, `local`): decode check, dedup by sha256, post/author rows, R2
 //! upload with thumbnail, tag job.
+
+pub(crate) mod files;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -47,7 +49,7 @@ pub(crate) struct ImportAuthor {
 /// One image file to store.
 pub(crate) struct ImportImage {
     pub data: Vec<u8>,
-    /// Name without extension, stored on the row and used in the R2 key.
+    /// Name without extension, stored on the row and used in provider import keys.
     pub filename: String,
     /// Where it was downloaded from, if known.
     pub source_url: Option<String>,
@@ -71,6 +73,34 @@ pub(crate) async fn import_image(
     post: &ImportPost,
     image: ImportImage,
 ) -> Result<ImportOutcome> {
+    let digest = sha2::Sha256::digest(&image.data);
+    let key = R2Client::canonical_key_base(&post.source_type, &image.filename);
+    store_image(db, store, post, image, digest.into(), &key).await
+}
+
+/// Local files have no provider-assigned names. Use the content hash for
+/// storage so different files with the same name can never overwrite each other.
+pub(crate) async fn import_local_image(
+    db: &Db,
+    store: &dyn ImageStore,
+    image: ImportImage,
+    make_post: impl FnOnce(&str) -> ImportPost,
+) -> Result<ImportOutcome> {
+    let digest = sha2::Sha256::digest(&image.data);
+    let sha256 = hex::encode(digest);
+    let post = make_post(&sha256);
+    let key = R2Client::canonical_key_base(&post.source_type, &sha256);
+    store_image(db, store, &post, image, digest.into(), &key).await
+}
+
+async fn store_image(
+    db: &Db,
+    store: &dyn ImageStore,
+    post: &ImportPost,
+    image: ImportImage,
+    digest: [u8; 32],
+    key: &str,
+) -> Result<ImportOutcome> {
     // Decode before touching the DB: a truncated or non-image file would
     // otherwise be uploaded and only fail later at thumbnail or tagging time.
     let decoded = match image::load_from_memory(&image.data) {
@@ -83,9 +113,7 @@ pub(crate) async fn import_image(
         .map(|format| format.to_mime_type())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    let digest = sha2::Sha256::digest(&image.data);
     let sha256 = hex::encode(digest);
-    let key = R2Client::canonical_key_base(&post.source_type, &image.filename);
 
     let author = post.author.as_ref().map(|a| GalleryImportAuthorArgs {
         source_author_id: &a.source_author_id,
@@ -108,7 +136,7 @@ pub(crate) async fn import_image(
             author.as_ref(),
             &GalleryImportImageArgs {
                 sha256: &sha256,
-                s3_key_base: &key,
+                s3_key_base: key,
                 filename: Some(&image.filename),
                 width: Some(width as i64),
                 height: Some(height as i64),

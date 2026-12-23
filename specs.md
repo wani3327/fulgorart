@@ -241,7 +241,7 @@ Recommended canonical key:
 ## 11. Acceptance criteria
 
 - `fulgorart-ingestor` can grab at least one source and save images to a directory.
-- `fulgorart-cli upload-tool` can ingest local results into R2 and SQLite.
+- `fulgorart-cli local` can ingest a local image or directory into R2 and SQLite.
 - `fulgorart-tagger` can tag provided local paths, URLs, and `r2://` keys.
 - `fulgorart-cli tagger-tool` can apply returned WD14 tags and update tag-job status.
 - Web UI can browse images and persist manual tag edits.
