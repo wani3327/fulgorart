@@ -50,7 +50,10 @@
       {{ option("random", "Shuffle", f.sort) }}
     </select>
     {% if f.sort == "random" %}<button type="submit">Reshuffle</button>{% endif %}
-    {% if f.author %}<strong>{{ artist_name or "Unknown artist" }}</strong>{% endif %}
+    {% if f.author %}
+      <strong>{{ artist.name or "Unknown artist" }}</strong>
+      {% if artist.url %}<a class="profile-link" href="{{ artist.url }}" target="_blank" rel="noopener noreferrer">{{ artist.site }} profile</a>{% endif %}
+    {% endif %}
     {% if f.tag %}<strong>{{ f.tag }}</strong>{% endif %}
     {% if advanced or q or f.tag or f.author or f.sort %}<a href="/{% if trash %}?trash=1{% endif %}">Clear search</a>{% endif %}
     {% if limit %}<span class="app-subtitle">Up to {{ limit }}</span>{% endif %}

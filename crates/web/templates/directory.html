@@ -37,10 +37,16 @@
 </form>
 <div class="directory">
   {% for row in entries %}
-  <a href="/?{% if artists %}author={{ row.id }}{% else %}tag={{ row.name|urlencode }}{% endif %}">
-    <span>{{ row.name }}<small>{{ row.category|capitalize }}</small></span>
-    <span class="image-count">{{ row.image_count }} {{ "image" if row.image_count == 1 else "images" }}</span>
-  </a>
+  <div class="directory-entry">
+    <a class="directory-local" href="/?{% if artists %}author={{ row.id }}{% else %}tag={{ row.name|urlencode }}{% endif %}">
+      <span>{{ row.name }}{% if not artists or not profiles[row.id].url %}<small>{{ row.category|capitalize }}</small>{% endif %}</span>
+      <span class="image-count">{{ row.image_count }} {{ "image" if row.image_count == 1 else "images" }}</span>
+    </a>
+    {% if artists and profiles[row.id].url %}
+    <a class="profile-link" href="{{ profiles[row.id].url }}" target="_blank" rel="noopener noreferrer"
+       aria-label="Open {{ row.name }} on {{ profiles[row.id].site }}">{{ profiles[row.id].site }}</a>
+    {% endif %}
+  </div>
   {% else %}
   <p class="app-subtitle">No {{ title|lower }} found.</p>
   {% endfor %}

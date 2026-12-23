@@ -51,6 +51,16 @@ pub struct TagDetail {
     pub source: String,
 }
 
+#[derive(FromRow)]
+pub struct ArtistSource {
+    pub id: i64,
+    pub name: String,
+    pub source_type: String,
+    pub source_author_id: String,
+    pub url: Option<String>,
+    pub fanbox_post: Option<String>,
+}
+
 #[derive(Serialize, FromRow)]
 pub struct DirectoryEntry {
     pub id: i64,
@@ -310,13 +320,28 @@ impl Db {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn artist_name(&self, id: i64) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(
-            "SELECT COALESCE(NULLIF(name, ''), source_author_id) FROM author WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?)
+    /// Fetch only the artists on this page. Older Fanbox imports keep the
+    /// creator handle in the post URL, separate from the numeric user ID.
+    pub async fn artist_sources(&self, ids: &[i64]) -> Result<Vec<ArtistSource>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = QueryBuilder::new(
+            "SELECT a.id, COALESCE(NULLIF(a.name, ''), a.source_author_id) AS name,
+                    a.source_type, a.source_author_id, a.url,
+                    CASE WHEN lower(a.source_type) = 'fanbox' THEN (
+                        SELECT p.source_post_url FROM post p WHERE p.author_id = a.id
+                          AND p.source_post_url LIKE 'https://www.fanbox.cc/@%/posts/%'
+                        ORDER BY p.id DESC LIMIT 1
+                    ) END AS fanbox_post
+               FROM author a WHERE a.id IN (",
+        );
+        let mut values = sql.separated(", ");
+        for &id in ids {
+            values.push_bind(id);
+        }
+        sql.push(")");
+        Ok(sql.build_query_as().fetch_all(&self.pool).await?)
     }
 
     pub async fn gallery_sources(&self) -> Result<Vec<String>> {

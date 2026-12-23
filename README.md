@@ -159,6 +159,8 @@ with its original creation time. Uploads in progress are counted separately.
   or submit a new search.
 - Use **Artists** or **Tags** to browse by image count or name and open a
   matching gallery. Counts include each image in a multi-image post.
+  The site link beside an artist opens their external profile in a new tab
+  when available. You can also find it in their gallery and on individual images.
 - Click a post badge to expand its matching images. On an image page, use
   the arrow keys or swipe to navigate within the results. Back to gallery
   restores the search, loaded pages, expanded posts and scroll position.

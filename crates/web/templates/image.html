@@ -68,7 +68,10 @@
       <p class="app-subtitle">{{ (meta.source_type or "Local")|capitalize }} · #{{ id }}</p>
       <h1>{{ meta.title or asset.filename or (kind ~ " #" ~ id) }}</h1>
       {% if meta.author_id %}
-      <a class="artist" href="/?author={{ meta.author_id }}">{{ meta.artist or "Unknown artist" }} →</a>
+      <div class="controls">
+        <a class="artist" href="/?author={{ meta.author_id }}">{{ meta.artist or "Unknown artist" }} →</a>
+        {% if artist.url %}<a class="profile-link" href="{{ artist.url }}" target="_blank" rel="noopener noreferrer">{{ artist.site }} profile</a>{% endif %}
+      </div>
       {% endif %}
       {% if meta.caption %}<p class="caption">{{ meta.caption }}</p>{% endif %}
       <dl>

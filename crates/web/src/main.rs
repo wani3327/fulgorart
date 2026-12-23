@@ -1,4 +1,5 @@
 mod api;
+mod artist;
 mod index;
 mod viewer;
 

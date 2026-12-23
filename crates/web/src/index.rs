@@ -202,16 +202,12 @@ pub(crate) async fn get_index(
     let (groups, has_more) = gallery_page(&state, &query, 1, INDEX_PAGE_SIZE).await?;
     let cards_html = card_html(&state, &groups, &query, EAGER_IMAGE_COUNT).await?;
     let sources = state.db.gallery_sources().await.map_err(internal)?;
-    let artist_name = if let Ok(id) = query.filter.author.parse() {
-        state.db.artist_name(id).await.map_err(internal)?
-    } else {
-        None
-    };
+    let artist = crate::artist::get(&state.db, query.filter.author.parse().ok()).await?;
     render_template(
         "index.html",
         context! {
             count => groups.len(), cards_html, has_more, per_page => INDEX_PAGE_SIZE,
-            q => query.q, f => query.filter, suffix => query.suffix()?, sources, artist_name,
+            q => query.q, f => query.filter, suffix => query.suffix()?, sources, artist,
             limit => cookie(&headers,"fa-limit"), blur => query.blur, trash => query.filter.trash,
         },
     )
@@ -279,9 +275,15 @@ pub(crate) async fn directory(
         .map_err(internal)?;
     let more = entries.len() > SIZE as usize;
     entries.truncate(SIZE as usize);
+    let profiles = if artists {
+        let ids: Vec<_> = entries.iter().map(|row| row.id).collect();
+        crate::artist::profiles(&state.db, &ids).await?
+    } else {
+        Default::default()
+    };
     render_template(
         "directory.html",
-        context! { artists, query, categories, entries, page, more },
+        context! { artists, profiles, query, categories, entries, page, more },
     )
     .await
     .map(Html)
