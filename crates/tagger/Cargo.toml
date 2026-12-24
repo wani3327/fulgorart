@@ -2,9 +2,7 @@
 name = "fulgorart-tagger"
 version = "0.1.0"
 edition = "2021"
-
-[features]
-gcp = [ "dep:tracing-stackdriver" ]
+autobins = false
 
 [dependencies]
 tokio = { workspace = true }
@@ -21,4 +19,3 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 csv = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 bytes = "1"
-tracing-stackdriver = { version = "0.10.0", optional = true }

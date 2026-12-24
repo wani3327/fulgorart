@@ -8,3 +8,5 @@ serde = { workspace = true }
 anyhow = { workspace = true }
 dotenvy = { workspace = true }
 toml = "0.8"
+async-trait.workspace = true
+thiserror.workspace = true
