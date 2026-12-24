@@ -507,22 +507,49 @@ impl Db {
         Ok(result.rows_affected() == 1)
     }
 
+    async fn gallery_post_for_import(
+        &self,
+        post: &GalleryImportPostArgs<'_>,
+        author: Option<&GalleryImportAuthorArgs<'_>>,
+    ) -> Result<(PostRow, bool)> {
+        match self.get_post_by_source(post.source_type, post.source_post_id).await? {
+            Some(existing) => Ok((existing, false)),
+            None => Ok((self.insert_post(post, author).await?, true)),
+        }
+    }
+
+    /// Called with the content lock held, before decoding. Completed duplicates
+    /// still get source promotion. Interrupted uploads need a fresh thumbnail.
+    pub async fn check_completed_import(
+        &self,
+        sha256: &str,
+        post: &GalleryImportPostArgs<'_>,
+        author: Option<&GalleryImportAuthorArgs<'_>>,
+    ) -> Result<Option<bool>> {
+        let complete = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM image_asset a WHERE a.sha256 = ? AND NOT EXISTS (
+                    SELECT 1 FROM tag_job WHERE image_id = a.id AND status = 'uploading'
+                )
+            )",
+        )
+        .bind(sha256)
+        .fetch_one(&self.pool)
+        .await?;
+        if !complete {
+            return Ok(None);
+        }
+        let (incoming, _) = self.gallery_post_for_import(post, author).await?;
+        Ok(Some(self.promote_image_source(sha256, incoming.id).await?))
+    }
+
     pub async fn claim_gallery_image_upload(
         &self,
         post: &GalleryImportPostArgs<'_>,
         author: Option<&GalleryImportAuthorArgs<'_>>,
         image: &GalleryImportImageArgs<'_>,
     ) -> Result<GalleryImportClaimResult> {
-        let (post_row, inserted_post) = match self
-            .get_post_by_source(post.source_type, post.source_post_id)
-            .await?
-        {
-            Some(existing) => (existing, false),
-            None => {
-                let inserted = self.insert_post(post, author).await?;
-                (inserted, true)
-            }
-        };
+        let (post_row, inserted_post) = self.gallery_post_for_import(post, author).await?;
 
         let claimed_upload = self
             .claim_image_asset_upload_with_filename(

@@ -253,7 +253,7 @@ async fn import_image(
         r2,
         &import_post,
         ImportImage {
-            data: bytes.to_vec(),
+            data: import::Original::Bytes(bytes),
             filename: format!("{}_p{index}", post.source_post_id),
             source_url: Some(url.to_owned()),
         },

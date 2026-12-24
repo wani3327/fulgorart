@@ -1,3 +1,6 @@
+mod preview;
+pub use preview::{image_preview, Preview};
+
 use anyhow::{Context, Result};
 use aws_sdk_s3::primitives::ByteStream;
 use base64::Engine;
@@ -34,9 +37,6 @@ pub struct R2Client {
 }
 
 impl R2Client {
-    const THUMBNAIL_MAX_DIMENSION: u32 = 480;
-    const WEBP_QUALITY: f32 = 60.;
-
     pub async fn new(config: &R2Config) -> Result<Self> {
         use aws_credential_types::Credentials;
 
@@ -118,52 +118,50 @@ impl R2Client {
         Ok(())
     }
 
-    #[instrument(skip(self, data))]
-    pub async fn upload_with_thumbnail(
+    /// Upload an in-memory download without copying the original bytes.
+    pub async fn upload_bytes_with_thumbnail(
         &self,
         key_base: &str,
-        data: Vec<u8>,
-        content_type: &str,
+        data: bytes::Bytes,
+        preview: Preview,
     ) -> Result<()> {
-        let original_key = original_key(key_base);
-        let thumbnail_key = thumbnail_key(key_base);
-        let thumbnail_data = Self::build_thumbnail_webp(&data)?;
-
-        self.upload(&original_key, data, content_type).await?;
-        self.upload(
-            &thumbnail_key,
-            thumbnail_data,
-            thumbnail_content_type(content_type),
+        self.put(
+            &original_key(key_base),
+            ByteStream::from(data),
+            preview.content_type,
+            None,
         )
         .await?;
-
-        Ok(())
+        self.upload(
+            &thumbnail_key(key_base),
+            preview.thumbnail,
+            thumbnail_content_type(preview.content_type),
+        )
+        .await
     }
 
     /// Stream the original directly from disk, including on SDK retries.
-    pub async fn upload_video_with_thumbnail(
+    pub async fn upload_file_with_thumbnail(
         &self,
         key_base: &str,
         path: &Path,
-        content_type: &str,
-        gif: Vec<u8>,
+        preview: Preview,
         digest: [u8; 32],
     ) -> Result<()> {
         let stream = ByteStream::from_path(path).await?;
-        // Supply the digest up front so R2 can verify the file has not changed
-        // since import and the SDK need not send a streaming checksum trailer.
+        // The checksum also detects changes between hashing and upload.
         let checksum = base64::engine::general_purpose::STANDARD.encode(digest);
         self.put(
             &original_key(key_base),
             stream,
-            content_type,
+            preview.content_type,
             Some(checksum),
         )
         .await?;
         self.upload(
             &thumbnail_key(key_base),
-            gif,
-            thumbnail_content_type(content_type),
+            preview.thumbnail,
+            thumbnail_content_type(preview.content_type),
         )
         .await
     }
@@ -232,18 +230,6 @@ impl R2Client {
             .unwrap()
             .as_secs();
         format!("{category}/{filename}.{now}")
-    }
-
-    fn build_thumbnail_webp(data: &[u8]) -> Result<Vec<u8>> {
-        let image =
-            image::load_from_memory(data).context("Failed to decode image for thumbnail")?;
-        let thumbnail = image
-            .thumbnail(Self::THUMBNAIL_MAX_DIMENSION, u32::MAX)
-            .to_rgba8();
-        let thumbnail_image = image::DynamicImage::ImageRgba8(thumbnail);
-        let encoder = webp::Encoder::from_image(&thumbnail_image)
-            .map_err(|error| anyhow::anyhow!("Failed to create WebP encoder: {error}"))?;
-        Ok(encoder.encode(Self::WEBP_QUALITY).to_vec())
     }
 }
 

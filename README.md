@@ -81,6 +81,10 @@ binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
 `FULGORART_WEB_PORT` and `FULGORART_PORT`.
 
 - `ingest.concurrency` controls simultaneous gallery imports. Start at 1 on small hosts.
+- `ingest.decode_memory_mib` (or `FULGORART_DECODE_MEMORY_MIB`) sets a best-effort
+  budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
+  limits are left in place for retry. Total process memory also includes the
+  thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
 - `tagger.batch_size` controls Cloud Run batches. `tagger.local_batch_size`
   controls local inference. Both accept `--batch-size` on the respective command.
 - Explicit WD14 thresholds apply to local inference and are passed to the
@@ -207,8 +211,8 @@ Original files stay on disk. Each new item gets a SQLite record, and the CLI
 uploads the original and its thumbnail to R2. If a file fails, the CLI continues
 with the remaining files and exits with an error.
 
-- **Images** (JPEG, PNG, GIF and WebP) get WebP thumbnails and enter the
-  automatic tagging queue.
+- **Images** (JPEG, PNG, GIF and WebP) get WebP thumbnails up to 480 pixels
+  wide and 1920 pixels tall, without upscaling, and enter the automatic tagging queue.
 - **Videos** (MP4, M4V, MOV, WebM, MKV, AVI, OGV, MPG, MPEG, WMV and FLV)
   get looping GIF previews from the first three seconds, at 8 frames per
   second and up to 320 pixels on the longest side. Videos use **manual tags
@@ -274,7 +278,11 @@ After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
 again even if the download archive skips those files. It processes one image
 at a time by default to limit memory use. For parallel uploads, set
 `concurrency = 2` under `[ingest]` in `config/config.toml` or run `cli gallery-dl --concurrency 2 /staging`.
-Each worker can use hundreds of MiB.
+Local and gallery imports stream file hashing and uploads from disk. Completed
+duplicates skip thumbnail generation. Even with parallel uploads, the CLI
+builds one preview at a time. It reads ordinary PNGs row by row and decodes
+most JPEGs at reduced resolution. Progressive JPEGs and formats that need a
+full image buffer can use more memory.
 
 If the SHA-256 matches an `uploading` row, it
 rewrites the original and thumbnail at the existing keys before queuing the

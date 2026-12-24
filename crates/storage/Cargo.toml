@@ -17,3 +17,5 @@ bytes = "1"
 chrono = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 webp = "0.3.1"
+jpeg-decoder = { version = "0.3.2", default-features = false }
+png = "0.18"

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use super::{ImportImage, ImportOutcome};
+use super::{ImportImage, ImportOutcome, Original};
 
 /// Extensions imported as images; anything else (zip, mp4, ...) is skipped.
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
@@ -41,17 +41,14 @@ pub(crate) fn walk(
 }
 
 impl ImportImage {
-    pub(crate) async fn read(path: &Path, source_url: Option<String>) -> Result<Self> {
-        let data = tokio::fs::read(path)
-            .await
-            .with_context(|| format!("read {}", path.display()))?;
+    pub(crate) fn file(path: &Path, source_url: Option<String>) -> Result<Self> {
         let filename = path
             .file_stem()
             .and_then(|s| s.to_str())
             .context("file name is not UTF-8")?
             .to_owned();
         Ok(Self {
-            data,
+            data: Original::ImageFile(path.to_owned()),
             filename,
             source_url,
         })

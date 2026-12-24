@@ -134,19 +134,19 @@ async fn import_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::import::{Media, Upload};
+    use crate::import::{Media, Original};
     use crate::{Cli, Commands};
     use clap::Parser;
     use std::fs;
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Store(Mutex<Vec<Upload>>);
+    struct Store(Mutex<Vec<Media>>);
 
     #[async_trait::async_trait]
     impl MediaStore for Store {
         async fn upload_with_thumbnail(&self, _: &str, media: Media) -> Result<()> {
-            self.0.lock().unwrap().push(media.upload);
+            self.0.lock().unwrap().push(media);
             Ok(())
         }
     }
@@ -172,6 +172,10 @@ mod tests {
         let store = Store::default();
 
         assert_eq!(import(&db, &store, &path, &[]).await?.uploaded, 1);
+        assert!(matches!(
+            &store.0.lock().unwrap()[0].original,
+            Original::ImageFile(original) if original == &path
+        ));
         let renamed = dir.path().join("other.png");
         fs::rename(&path, &renamed)?;
         assert_eq!(import(&db, &store, &renamed, &[]).await?.duplicates, 1);
@@ -311,13 +315,10 @@ mod tests {
         assert_eq!(uploads.len(), 2);
         let gif = uploads
             .iter()
-            .find_map(|upload| match upload {
-                Upload::Video {
-                    path: original,
-                    gif,
-                } => {
-                    assert_eq!(original, &path.canonicalize().unwrap());
-                    Some(gif)
+            .find_map(|media| match &media.original {
+                Original::Video(original) => {
+                    assert_eq!(original, &path);
+                    Some(&media.preview.thumbnail)
                 }
                 _ => None,
             })

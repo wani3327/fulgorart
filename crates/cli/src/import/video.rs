@@ -4,11 +4,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
+use fulgorart_storage::Preview;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, process::Command};
 
-use super::{files, Media, Upload};
+use super::files;
 
 const EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "webm", "mkv", "avi", "ogv", "mpg", "mpeg", "wmv", "flv",
@@ -18,6 +18,8 @@ const EXTENSIONS: &[&str] = &[
 const INPUT_OPTIONS: &[&str] = &[
     "-v",
     "error",
+    "-threads",
+    "1",
     "-protocol_whitelist",
     "file",
     "-format_whitelist",
@@ -122,12 +124,7 @@ impl Format {
     }
 }
 
-pub(super) async fn prepare(path: &Path) -> Result<Media> {
-    let filename = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("file name is not UTF-8")?
-        .to_owned();
+pub(super) async fn prepare(path: &Path) -> Result<Preview> {
     let path = tokio::fs::canonicalize(path).await?;
     // Uppercase V excludes album art and other attached pictures.
     let info = run("ffprobe", &[
@@ -160,26 +157,10 @@ pub(super) async fn prepare(path: &Path) -> Result<Media> {
         "could not decode a GIF preview"
     );
 
-    let mut file = tokio::fs::File::open(&path).await?;
-    let mut hasher = Sha256::new();
-    let mut file_size = 0;
-    let mut buf = vec![0; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        file_size += n as u64;
-    }
-    Ok(Media {
-        upload: Upload::Video { path, gif },
-        digest: hasher.finalize().into(),
-        file_size,
-        content_type,
+    Ok(Preview {
         width,
         height,
-        filename,
-        source_url: None,
+        content_type,
+        thumbnail: gif,
     })
 }

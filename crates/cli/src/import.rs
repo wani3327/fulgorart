@@ -1,23 +1,86 @@
 //! Storing one item: the shared path for every importer (`gallery-dl`,
-//! `ingestor x`, `local`): decode check, dedup by sha256, post/author rows, R2
+//! `ingestor x`, `local`): dedup by sha256, decode check, post/author rows, R2
 //! upload with thumbnail, automatic tagging for images only.
 
 pub(crate) mod files;
 pub(crate) mod video;
 
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use fulgorart_db::{Db, GalleryImportAuthorArgs, GalleryImportImageArgs, GalleryImportPostArgs};
-use fulgorart_storage::R2Client;
-use image::GenericImageView;
+use fulgorart_storage::{image_preview, Preview, R2Client};
 use sha2::Digest;
 
-/// Keep video originals on disk throughout the import.
-pub(crate) enum Upload {
-    Image(Vec<u8>),
-    Video { path: PathBuf, gif: Vec<u8> },
+/// File imports retain only a path, and the X adapter hands over its existing buffer.
+#[derive(Clone)]
+pub(crate) enum Original {
+    Bytes(bytes::Bytes),
+    ImageFile(PathBuf),
+    Video(PathBuf),
+}
+
+struct Fingerprint {
+    digest: [u8; 32],
+    size: u64,
+}
+
+impl Original {
+    async fn fingerprint(&self) -> Result<Fingerprint> {
+        let source = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut hash = sha2::Sha256::new();
+            let size = match source {
+                Self::Bytes(data) => {
+                    hash.update(&data);
+                    data.len() as u64
+                }
+                Self::ImageFile(path) | Self::Video(path) => {
+                    let mut file = std::fs::File::open(&path)
+                        .with_context(|| format!("read {}", path.display()))?;
+                    std::io::copy(&mut file, &mut hash)?
+                }
+            };
+            Ok(Fingerprint {
+                digest: hash.finalize().into(),
+                size,
+            })
+        })
+        .await?
+    }
+
+    async fn preview(&self) -> Result<Preview> {
+        // Parallel imports can hash and upload concurrently, but must not add
+        // up multiple large decoder working sets. Release before any PUT.
+        static DECODE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = DECODE.acquire().await?;
+        if let Self::Video(path) = self {
+            return video::prepare(path).await;
+        }
+        let source = self.clone();
+        let limit = decode_limit()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match source {
+                Self::Bytes(data) => image_preview(Cursor::new(data), limit),
+                Self::ImageFile(path) => {
+                    image_preview(BufReader::new(std::fs::File::open(path)?), limit)
+                }
+                Self::Video(_) => unreachable!(),
+            }
+        })
+        .await?
+    }
+}
+
+fn decode_limit() -> Result<u64> {
+    let mib = std::env::var("FULGORART_DECODE_MEMORY_MIB")
+        .unwrap_or_else(|_| "256".into())
+        .parse::<std::num::NonZeroU32>()
+        .context("FULGORART_DECODE_MEMORY_MIB must be a positive integer")?;
+    Ok(u64::from(mib.get()) * 1024 * 1024)
 }
 
 /// Where originals and previews go. R2 in production, a fake in tests.
@@ -29,10 +92,14 @@ pub(crate) trait MediaStore: Send + Sync {
 #[async_trait]
 impl MediaStore for R2Client {
     async fn upload_with_thumbnail(&self, key_base: &str, media: Media) -> Result<()> {
-        match media.upload {
-            Upload::Image(bytes) => self.upload_with_thumbnail(key_base, bytes, media.content_type).await,
-            Upload::Video { path, gif } => {
-                self.upload_video_with_thumbnail(key_base, &path, media.content_type, gif, media.digest).await
+        match media.original {
+            Original::Bytes(bytes) => {
+                self.upload_bytes_with_thumbnail(key_base, bytes, media.preview)
+                    .await
+            }
+            Original::ImageFile(path) | Original::Video(path) => {
+                self.upload_file_with_thumbnail(key_base, &path, media.preview, media.digest)
+                    .await
             }
         }
     }
@@ -62,7 +129,7 @@ pub(crate) struct ImportAuthor {
 
 /// One image file to store.
 pub(crate) struct ImportImage {
-    pub data: Vec<u8>,
+    pub data: Original,
     /// Name without extension, stored on the row and used in provider import keys.
     pub filename: String,
     /// Where it was downloaded from, if known.
@@ -71,41 +138,24 @@ pub(crate) struct ImportImage {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ImportOutcome {
-    Uploaded { image_id: i64, key: String },
+    Uploaded {
+        image_id: i64,
+        key: String,
+    },
     /// Same bytes are already stored (sha256), possibly under another post.
-    Duplicate { sha256: String, promoted: bool },
+    Duplicate {
+        sha256: String,
+        promoted: bool,
+    },
     /// The file could not be decoded.
     /// Nothing was written; fix the file and import again.
     Rejected(String),
 }
 
-/// The metadata and bytes needed to claim and store a validated file.
 pub(crate) struct Media {
-    pub(crate) upload: Upload,
+    pub(crate) original: Original,
+    pub(crate) preview: Preview,
     digest: [u8; 32],
-    filename: String,
-    source_url: Option<String>,
-    width: u32,
-    height: u32,
-    file_size: u64,
-    content_type: &'static str,
-}
-
-impl Media {
-    fn image(image: ImportImage) -> image::ImageResult<Self> {
-        let format = image::guess_format(&image.data)?;
-        let (width, height) = image::load_from_memory_with_format(&image.data, format)?.dimensions();
-        Ok(Self {
-            digest: sha2::Sha256::digest(&image.data).into(),
-            file_size: image.data.len() as u64,
-            upload: Upload::Image(image.data),
-            filename: image.filename,
-            source_url: image.source_url,
-            width,
-            height,
-            content_type: format.to_mime_type(),
-        })
-    }
 }
 
 pub(crate) async fn import_image(
@@ -114,12 +164,9 @@ pub(crate) async fn import_image(
     post: &ImportPost,
     image: ImportImage,
 ) -> Result<ImportOutcome> {
-    let media = match Media::image(image) {
-        Ok(media) => media,
-        Err(error) => return Ok(ImportOutcome::Rejected(format!("not a decodable image: {error}"))),
-    };
-    let key = R2Client::canonical_key_base(&post.source_type, &media.filename);
-    store_media(db, store, post, media, &key).await
+    let hash = image.data.fingerprint().await?;
+    let key = R2Client::canonical_key_base(&post.source_type, &image.filename);
+    store_media(db, store, post, image, hash, &key).await
 }
 
 /// Use the content hash for local storage so files with the same name in
@@ -130,56 +177,70 @@ pub(crate) async fn import_local_file(
     path: &Path,
     make_post: impl FnOnce(&str) -> ImportPost,
 ) -> Result<ImportOutcome> {
-    let media = if video::is_video_input(path).await? {
-        video::prepare(path).await?
-    } else {
-        match Media::image(ImportImage::read(path, None).await?) {
-            Ok(media) => media,
-            Err(error) => return Ok(ImportOutcome::Rejected(format!("not a decodable image: {error}"))),
-        }
-    };
-    let sha256 = hex::encode(media.digest);
+    let mut input = ImportImage::file(path, None)?;
+    if video::is_video_input(path).await? {
+        input.data = Original::Video(path.to_owned());
+    }
+    let hash = input.data.fingerprint().await?;
+    let sha256 = hex::encode(hash.digest);
     let post = make_post(&sha256);
     let key = R2Client::canonical_key_base(&post.source_type, &sha256);
-    store_media(db, store, &post, media, &key).await
+    store_media(db, store, &post, input, hash, &key).await
 }
 
 async fn store_media(
     db: &Db,
     store: &dyn MediaStore,
     post: &ImportPost,
-    media: Media,
+    input: ImportImage,
+    hash: Fingerprint,
     key: &str,
 ) -> Result<ImportOutcome> {
-    let sha256 = hex::encode(media.digest);
+    let sha256 = hex::encode(hash.digest);
     let author = post.author.as_ref().map(|a| GalleryImportAuthorArgs {
         source_author_id: &a.source_author_id,
         name: a.name.as_deref(),
         url: a.url.as_deref(),
         profile_url: a.profile_url.as_deref(),
     });
-    let _lock = db.lock_upload(media.digest[0]).await.context("Could not acquire the database upload lock")?;
+    let post = GalleryImportPostArgs {
+        source_type: &post.source_type,
+        source_post_id: &post.source_post_id,
+        source_post_url: &post.source_post_url,
+        uploaded_at: post.posted_at.as_deref(),
+        title: post.title.as_deref(),
+        caption: post.caption.as_deref(),
+        raw_json: post.raw_json.as_deref(),
+    };
+    let _lock = db
+        .lock_upload(hash.digest[0])
+        .await
+        .context("Could not acquire the database upload lock")?;
+    if let Some(promoted) = db
+        .check_completed_import(&sha256, &post, author.as_ref())
+        .await?
+    {
+        return Ok(ImportOutcome::Duplicate { sha256, promoted });
+    }
+
+    // Finish validation and drop all decoded pixels before claiming a row.
+    let preview = match input.data.preview().await {
+        Ok(preview) => preview,
+        Err(error) => return Ok(ImportOutcome::Rejected(format!("{error:#}"))),
+    };
     let claimed = db
         .claim_gallery_image_upload(
-            &GalleryImportPostArgs {
-                source_type: &post.source_type,
-                source_post_id: &post.source_post_id,
-                source_post_url: &post.source_post_url,
-                uploaded_at: post.posted_at.as_deref(),
-                title: post.title.as_deref(),
-                caption: post.caption.as_deref(),
-                raw_json: post.raw_json.as_deref(),
-            },
+            &post,
             author.as_ref(),
             &GalleryImportImageArgs {
                 sha256: &sha256,
                 s3_key_base: key,
-                filename: Some(&media.filename),
-                width: Some(media.width as i64),
-                height: Some(media.height as i64),
-                file_size: Some(media.file_size as i64),
-                content_type: media.content_type,
-                source_url: media.source_url.as_deref(),
+                filename: Some(&input.filename),
+                width: Some(i64::from(preview.width)),
+                height: Some(i64::from(preview.height)),
+                file_size: Some(hash.size.try_into()?),
+                content_type: preview.content_type,
+                source_url: input.source_url.as_deref(),
             },
         )
         .await?;
@@ -197,6 +258,11 @@ async fn store_media(
     };
     let key = claimed.asset.s3_key_base.clone();
 
+    let media = Media {
+        original: input.data,
+        preview,
+        digest: hash.digest,
+    };
     match store.upload_with_thumbnail(&key, media).await {
         Ok(()) => {
             db.complete_upload(&claimed).await?;
@@ -266,7 +332,7 @@ mod tests {
 
     fn image(data: Vec<u8>) -> ImportImage {
         ImportImage {
-            data,
+            data: Original::Bytes(data.into()),
             filename: "1_p0".into(),
             source_url: None,
         }

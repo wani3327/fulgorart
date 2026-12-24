@@ -39,6 +39,7 @@ struct Storage {
 #[serde(default, deny_unknown_fields)]
 struct Ingest {
     concurrency: Option<NonZeroUsize>,
+    decode_memory_mib: Option<NonZeroU32>,
     output_dir: Option<String>,
     pixiv: Pixiv,
     x: X,
@@ -145,6 +146,7 @@ pub fn load() -> Result<()> {
     default_var("FULGORART_R2_BUCKET", s.storage.bucket)?;
     default_var("FULGORART_R2_ENDPOINT", s.storage.endpoint)?;
     default_var("GDL_CONCURRENCY", s.ingest.concurrency)?;
+    default_var("FULGORART_DECODE_MEMORY_MIB", s.ingest.decode_memory_mib)?;
     default_var("FULGORART_INGESTOR_OUTPUT_DIR", s.ingest.output_dir)?;
     default_var("PIXIV_USER_ID", s.ingest.pixiv.user_id)?;
     default_var("FULGORART_X_REDIRECT_URI", s.ingest.x.redirect_uri)?;

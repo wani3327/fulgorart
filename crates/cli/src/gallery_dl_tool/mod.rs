@@ -7,7 +7,7 @@
 mod metadata;
 
 use std::collections::HashMap;
-use std::io::{self, Read as _};
+use std::io::{self, BufReader, Read};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use fulgorart_db::Db;
 use fulgorart_storage::R2Client;
+use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::import::files::{is_image, walk, Summary};
@@ -33,7 +34,7 @@ pub struct Args {
     /// duplicate, so only files that need attention stay in the directory
     #[arg(long)]
     pub remove_imported: bool,
-    /// Maximum simultaneous image imports. Each worker holds a decoded image in memory.
+    /// Maximum concurrent imports. Uploads can overlap while image decoding runs one at a time.
     #[arg(long, env = "GDL_CONCURRENCY", default_value = "1")]
     pub concurrency: NonZeroUsize,
 }
@@ -45,39 +46,66 @@ struct WorkItem {
     entry: metadata::Entry,
 }
 
+enum Items {
+    Sidecars(std::vec::IntoIter<PathBuf>),
+    Dump(std::vec::IntoIter<WorkItem>),
+}
+
+impl Items {
+    fn next(&mut self, summary: &mut Summary) -> Option<WorkItem> {
+        match self {
+            Self::Sidecars(paths) => paths.find_map(|path| read_sidecar(path, summary)),
+            Self::Dump(items) => items.next(),
+        }
+    }
+}
+
 pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
     let mut summary = Summary::default();
     let items = match &args.json_file {
         None => items_from_sidecars(&args.image_dir, &mut summary)?,
         Some(path) => {
-            let json = if path.as_os_str() == "-" {
-                let mut input = String::new();
-                io::stdin().read_to_string(&mut input)?;
-                input
-            } else {
-                std::fs::read_to_string(path)
-                    .with_context(|| format!("Failed to read JSON file '{}'", path.display()))?
-            };
-            items_from_dump(&args.image_dir, &json, &mut summary)?
+            let input: Box<dyn Read> =
+                if path.as_os_str() == "-" {
+                    Box::new(io::stdin().lock())
+                } else {
+                    Box::new(std::fs::File::open(path).with_context(|| {
+                        format!("Failed to open JSON file '{}'", path.display())
+                    })?)
+                };
+            let items = items_from_dump(&args.image_dir, BufReader::new(input), &mut summary)?;
+            Items::Dump(items.into_iter())
         }
     };
 
-    import_items(db, Arc::new(r2.clone()), items, args.concurrency, args.remove_imported, &mut summary).await
+    import_items(
+        db,
+        Arc::new(r2.clone()),
+        items,
+        args.concurrency,
+        args.remove_imported,
+        &mut summary,
+    )
+    .await
 }
 
 async fn import_items(
     db: &Db,
     store: Arc<dyn MediaStore>,
-    items: Vec<WorkItem>,
+    mut items: Items,
     concurrency: NonZeroUsize,
     remove_imported: bool,
     summary: &mut Summary,
 ) -> Result<()> {
-    let mut items = items.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
+    // The short name x.json can belong to both x.png and x.jpg. Keep it
+    // until all readers have finished and every file using it succeeded.
+    let mut shared_sidecars = HashMap::new();
     loop {
         while tasks.len() < concurrency.get() {
-            let Some(item) = items.next() else { break };
+            let Some(item) = items.next(summary) else {
+                break;
+            };
             let db = db.clone();
             let store = Arc::clone(&store);
             tasks.spawn(async move {
@@ -85,25 +113,40 @@ async fn import_items(
                 (item, result)
             });
         }
-        let Some(joined) = tasks.join_next().await else { break };
+        let Some(joined) = tasks.join_next().await else {
+            break;
+        };
         let (item, result) = joined.context("import task panicked")?;
         let path = item.path;
-        if remove_imported
-            && matches!(result, Ok(ImportOutcome::Uploaded { .. } | ImportOutcome::Duplicate { .. }))
-        {
-            remove_file(&path);
+        if remove_imported {
+            let stored = matches!(
+                result,
+                Ok(ImportOutcome::Uploaded { .. } | ImportOutcome::Duplicate { .. })
+            );
+            if stored {
+                remove_file(&path);
+            }
             if let Some(sidecar) = item.sidecar {
-                remove_file(&sidecar);
+                if sidecar == path.with_extension("json") {
+                    *shared_sidecars.entry(sidecar).or_insert(true) &= stored;
+                } else if stored {
+                    remove_file(&sidecar);
+                }
             }
         }
         summary.record(&path, result);
+    }
+    for (sidecar, stored) in shared_sidecars {
+        if stored {
+            remove_file(&sidecar);
+        }
     }
 
     summary.finish()
 }
 
 async fn import_file(db: &Db, store: &dyn MediaStore, item: &WorkItem) -> Result<ImportOutcome> {
-    let image = ImportImage::read(&item.path, item.entry.source_url.clone()).await?;
+    let image = ImportImage::file(&item.path, item.entry.source_url.clone())?;
     import::import_image(db, store, &item.entry.post, image).await
 }
 
@@ -113,89 +156,116 @@ fn remove_file(path: &Path) {
     }
 }
 
-/// Sidecar mode: each image `x.png` needs `x.png.json` (gallery-dl's
-/// `--write-metadata` naming) or `x.json` next to it.
-fn items_from_sidecars(dir: &Path, summary: &mut Summary) -> Result<Vec<WorkItem>> {
-    let mut items = Vec::new();
-    for path in walk(dir, |_| true)? {
+// Keep only paths in the queue. Read each sidecar when an import slot opens.
+fn items_from_sidecars(dir: &Path, summary: &mut Summary) -> Result<Items> {
+    let mut paths = walk(dir, |_| true)?;
+    paths.retain(|path| {
         if path.extension().is_some_and(|e| e == "json") {
-            continue;
+            return false;
         }
-        if !is_image(&path) {
+        if !is_image(path) {
             summary.skipped_non_image += 1;
-            continue;
+            return false;
         }
-        let mut with_ext = path.clone().into_os_string();
-        with_ext.push(".json");
-        let candidates = [PathBuf::from(with_ext), path.with_extension("json")];
-        let Some(sidecar) = candidates.into_iter().find(|p| p.is_file()) else {
-            summary.no_metadata += 1;
-            eprintln!("no_metadata path={}", path.display());
-            continue;
-        };
-        let parsed = std::fs::read_to_string(&sidecar)
-            .map_err(anyhow::Error::from)
-            .and_then(|text| Ok(serde_json::from_str::<Value>(&text)?))
-            .and_then(|kw| metadata::parse(&kw));
-        match parsed {
-            Ok(entry) => items.push(WorkItem {
-                path,
-                sidecar: Some(sidecar),
-                entry,
-            }),
-            Err(error) => {
-                summary.no_metadata += 1;
-                eprintln!("bad_metadata path={} error={error:#}", sidecar.display());
-            }
-        }
-    }
-    Ok(items)
+        true
+    });
+    Ok(Items::Sidecars(paths.into_iter()))
 }
 
-/// Dump mode: `gallery-dl -J` output; its type-3 entries `[3, url, kwdict]`
-/// are matched to files in `dir` by name. Entries without a file (e.g.
-/// already imported and removed) are ignored.
-fn items_from_dump(dir: &Path, json: &str, summary: &mut Summary) -> Result<Vec<WorkItem>> {
-    let messages: Vec<Value> = serde_json::from_str(json).context("Failed to parse gallery-dl JSON")?;
-    let files: HashMap<String, PathBuf> = walk(dir, |_| true)?
+/// Match `x.png.json` (gallery-dl's --write-metadata naming) or `x.json`.
+fn read_sidecar(path: PathBuf, summary: &mut Summary) -> Option<WorkItem> {
+    let mut with_ext = path.clone().into_os_string();
+    with_ext.push(".json");
+    let candidates = [PathBuf::from(with_ext), path.with_extension("json")];
+    let Some(sidecar) = candidates.into_iter().find(|p| p.is_file()) else {
+        summary.no_metadata += 1;
+        eprintln!("no_metadata path={}", path.display());
+        return None;
+    };
+    let parsed = std::fs::File::open(&sidecar)
+        .map_err(anyhow::Error::from)
+        .and_then(|file| Ok(serde_json::from_reader::<_, Value>(BufReader::new(file))?))
+        .and_then(|kw| metadata::parse(&kw));
+    match parsed {
+        Ok(entry) => Some(WorkItem {
+            path,
+            sidecar: Some(sidecar),
+            entry,
+        }),
+        Err(error) => {
+            summary.no_metadata += 1;
+            eprintln!("bad_metadata path={} error={error:#}", sidecar.display());
+            None
+        }
+    }
+}
+
+/// Read one message at a time. Keep only matched metadata, and still validate
+/// the entire dump before performing any uploads or deleting staged files.
+fn items_from_dump(dir: &Path, input: impl Read, summary: &mut Summary) -> Result<Vec<WorkItem>> {
+    let files = walk(dir, |_| true)?
         .into_iter()
         .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p)))
         .collect();
-
-    let mut items = Vec::new();
-    for message in &messages {
-        let Some([kind, url, kwdict]) = message.as_array().map(Vec::as_slice) else {
-            continue;
-        };
-        if kind.as_i64() != Some(3) {
-            continue;
-        }
-        let (Some(stem), Some(ext)) = (metadata::disk_stem(kwdict), kwdict.get("extension").and_then(Value::as_str)) else {
-            continue;
-        };
-        let Some(path) = files.get(&format!("{stem}.{ext}")) else {
-            continue;
-        };
-        if !is_image(path) {
-            summary.skipped_non_image += 1;
-            continue;
-        }
-        match metadata::parse(kwdict) {
-            Ok(mut entry) => {
-                entry.source_url = entry.source_url.or_else(|| url.as_str().map(str::to_owned));
-                items.push(WorkItem {
-                    path: path.clone(),
-                    sidecar: None,
-                    entry,
-                });
-            }
-            Err(error) => {
-                summary.no_metadata += 1;
-                eprintln!("bad_metadata file={} error={error:#}", path.display());
-            }
-        }
-    }
+    let mut decoder = serde_json::Deserializer::from_reader(input);
+    let items = decoder
+        .deserialize_seq(Dump { files, summary })
+        .context("Failed to parse gallery-dl JSON")?;
+    decoder.end().context("Failed to parse gallery-dl JSON")?;
     Ok(items)
+}
+
+struct Dump<'a> {
+    files: HashMap<String, PathBuf>,
+    summary: &'a mut Summary,
+}
+
+impl<'de> Visitor<'de> for Dump<'_> {
+    type Value = Vec<WorkItem>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an array of gallery-dl messages")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut messages: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(message) = messages.next_element::<Value>()? {
+            let Some([kind, url, kwdict]) = message.as_array().map(Vec::as_slice) else {
+                continue;
+            };
+            if kind.as_i64() != Some(3) {
+                continue;
+            }
+            let (Some(stem), Some(ext)) = (
+                metadata::disk_stem(kwdict),
+                kwdict.get("extension").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(path) = self.files.get(&format!("{stem}.{ext}")) else {
+                continue;
+            };
+            if !is_image(path) {
+                self.summary.skipped_non_image += 1;
+                continue;
+            }
+            match metadata::parse(kwdict) {
+                Ok(mut entry) => {
+                    entry.source_url = entry.source_url.or_else(|| url.as_str().map(str::to_owned));
+                    items.push(WorkItem {
+                        path: path.clone(),
+                        sidecar: None,
+                        entry,
+                    });
+                }
+                Err(error) => {
+                    self.summary.no_metadata += 1;
+                    eprintln!("bad_metadata file={} error={error:#}", path.display());
+                }
+            }
+        }
+        Ok(items)
+    }
 }
 
 #[cfg(test)]
@@ -255,6 +325,39 @@ mod tests {
         assert!(!dir.join("4.png.json").exists());
     }
 
+    #[tokio::test]
+    async fn lazy_sidecars_survive_until_all_sibling_images_are_stored() -> Result<()> {
+        struct Store;
+        #[async_trait::async_trait]
+        impl MediaStore for Store {
+            async fn upload_with_thumbnail(&self, _: &str, _: crate::import::Media) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let stage = dir.path().join("stage");
+        std::fs::create_dir(&stage)?;
+        let db = Db::connect(&dir.path().join("test.db")).await?;
+        let original = image::RgbImage::new(3, 4);
+        original.save(stage.join("1.jpg"))?;
+        original.save(stage.join("1.png"))?;
+        std::fs::write(stage.join("1.json"), kwdict(1).to_string())?;
+        original.save(stage.join("2.jpg"))?;
+        std::fs::write(stage.join("2.png"), b"broken")?;
+        std::fs::write(stage.join("2.json"), kwdict(2).to_string())?;
+
+        let mut summary = Summary::default();
+        let items = items_from_sidecars(&stage, &mut summary)?;
+        let result = import_items(&db, Arc::new(Store), items, NonZeroUsize::MIN, true, &mut summary).await;
+        assert!(result.is_err());
+        assert_eq!((summary.uploaded, summary.duplicates, summary.no_metadata), (2, 1, 0));
+        assert!(!stage.join("1.json").exists());
+        assert!(!stage.join("2.jpg").exists());
+        assert!(stage.join("2.png").exists() && stage.join("2.json").exists());
+        Ok(())
+    }
+
     #[test]
     fn sidecar_mode_pairs_images_with_metadata() {
         let dir = temp_dir("sidecar");
@@ -269,7 +372,9 @@ mod tests {
         std::fs::write(dir.join("5_p0.png.json"), "{\"id\": 5}").unwrap(); // no category
 
         let mut summary = Summary::default();
-        let items = items_from_sidecars(&dir, &mut summary).unwrap();
+        let mut queue = items_from_sidecars(&dir, &mut summary).unwrap();
+        assert_eq!(summary.no_metadata, 0, "sidecars are read on demand");
+        let items: Vec<_> = std::iter::from_fn(|| queue.next(&mut summary)).collect();
         let ids: Vec<&str> = items.iter().map(|i| i.entry.post.source_post_id.as_str()).collect();
         assert_eq!(ids, ["1", "2"]);
         assert!(items.iter().all(|i| i.sidecar.is_some()));
@@ -286,9 +391,11 @@ mod tests {
             [3, "https://images.example.invalid/9_p0.png", kwdict(9)] // not downloaded
         ]);
         let mut summary = Summary::default();
-        let items = items_from_dump(&dir, &dump.to_string(), &mut summary).unwrap();
+        let items = items_from_dump(&dir, dump.to_string().as_bytes(), &mut summary).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].path, dir.join("1_p0.png"));
         assert!(items[0].sidecar.is_none());
+        let bad = format!("{dump} trailing garbage");
+        assert!(items_from_dump(&dir, bad.as_bytes(), &mut summary).is_err());
     }
 }
