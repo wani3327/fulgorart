@@ -43,7 +43,7 @@
       <span class="image-count">{{ row.image_count }} {{ "image" if row.image_count == 1 else "images" }}</span>
     </a>
     {% if artists and profiles[row.id].url %}
-    <a class="profile-link" href="{{ profiles[row.id].url }}" target="_blank" rel="noopener noreferrer"
+    <a class="profile-link" data-site="{{ profiles[row.id].site }}" href="{{ profiles[row.id].url }}" target="_blank" rel="noopener noreferrer"
        aria-label="Open {{ row.name }} on {{ profiles[row.id].site }}">{{ profiles[row.id].site }}</a>
     {% endif %}
   </div>

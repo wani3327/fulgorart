@@ -57,7 +57,7 @@
       {% if meta.author_id %}
       <div class="controls">
         <a class="artist" href="/?author={{ meta.author_id }}">{{ meta.artist or "Unknown artist" }} →</a>
-        {% if artist.url %}<a class="profile-link" href="{{ artist.url }}" target="_blank" rel="noopener noreferrer">{{ artist.site }} profile</a>{% endif %}
+        {% if artist.url %}<a class="profile-link" data-site="{{ artist.site }}" href="{{ artist.url }}" target="_blank" rel="noopener noreferrer">{{ artist.site }} profile</a>{% endif %}
       </div>
       {% endif %}
       {% if meta.caption %}<p class="caption">{{ meta.caption }}</p>{% endif %}

@@ -395,6 +395,25 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+/* Local service marks keep profile links independent of external icon hosts. */
+.profile-link::before {
+  content: "";
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23878880' stroke-width='1.7'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cellipse cx='12' cy='12' rx='4.5' ry='10'/%3E%3Cpath d='M2 12h20'/%3E%3C/svg%3E");
+}
+.profile-link[data-site="Pixiv"]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230096fa'/%3E%3Cpath fill='white' fill-rule='evenodd' d='M3 9C4 5 9 4 13 4c5 0 8 2.5 8 6.5S17 17 12 17h-2v4H7V9h3v5h2c3.5 0 6-1.2 6-3.5S16 7 13 7c-3 0-6 .7-7 3Z'/%3E%3C/svg%3E");
+}
+.profile-link[data-site="X"]::before {
+  background-color: var(--ink);
+  background-image: none;
+  mask: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M1 2h6.8l5.3 7.1L19.4 2H22l-7.7 8.7L23 22h-6.8l-5.8-7.7L3.6 22H1l8.2-9.3ZM4.6 3.8 17.1 20.2h2.3L6.9 3.8Z'/%3E%3C/svg%3E");
+}
+.profile-link[data-site="FANBOX"]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ffc400' d='M1 6 12 0l11 6-11 6Z'/%3E%3Cpath fill='%230099f5' d='M1 8l10 5.5V24L1 18.5Z'/%3E%3Cpath fill='%230267c7' d='M23 8 13 13.5V24l10-5.5Z'/%3E%3C/svg%3E");
+}
 .profile-link::after {
   content: "";
   width: 0.95rem;
@@ -404,9 +423,9 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   mask: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' fill='none' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3h7v7m0-7L10 14M10 5H4v15h15v-6'/%3E%3C/svg%3E");
 }
 .directory-entry .profile-link {
-  max-width: 45%;
+  max-width: 52%;
   border-left: 1px solid var(--line);
-  padding: 0.65rem 1rem;
+  padding: 0.65rem 0.75rem;
 }
 .directory small { display: block; margin-top: 0.12rem; font-weight: 400; }
 .directory + nav { justify-content: center; }
