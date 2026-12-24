@@ -1,11 +1,21 @@
 (() => {
   const byId = id => document.getElementById(id);
+  const player = byId('video-player');
+  if (player) {
+    const reveal = byId('open-viewer');
+    if (reveal) reveal.onclick = () => {
+      reveal.remove();
+      player.hidden = false;
+      player.focus();
+    };
+    return;
+  }
+
   const original = byId('original');
   const viewer = byId('viewer');
   const canvas = byId('canvas');
   const image = byId('zoom-image');
   const open = byId('open-viewer');
-  const endpoint = '/api/images/' + document.body.dataset.imageId;
   let scale = 1;
 
   function resize(next) {
@@ -102,6 +112,12 @@
   };
   canvas.onlostpointercapture = () => { drag = null; };
 
+})();
+
+// Manual tags and trash actions are shared by images and videos.
+(() => {
+  const byId = id => document.getElementById(id);
+  const endpoint = '/api/images/' + document.body.dataset.imageId;
   async function change(path, method, body, done) {
     try {
       const response = await fetch(endpoint + path, {
@@ -118,7 +134,7 @@
   }
   byId('move-image').onclick = event => {
     const restoring = event.currentTarget.classList.contains('restore');
-    if (!restoring && !confirm('Move this image to Trash? You can restore it later.')) return;
+    if (!restoring && !confirm('Move this item to Trash? You can restore it later.')) return;
     change(restoring ? '/restore' : '', restoring ? 'POST' : 'DELETE', null,
       () => location.replace(byId('back').href));
   };

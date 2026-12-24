@@ -11,6 +11,7 @@ endpoint = "https://example.r2.cloudflarestorage.com"
 
 [ingest]
 concurrency = 1
+# decode_memory_mib = 256 # image decoder budget, excludes FFmpeg
 # output_dir = "./data/ingestor"
 
 [ingest.pixiv]

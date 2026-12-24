@@ -81,6 +81,10 @@ binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
 `FULGORART_WEB_PORT` and `FULGORART_PORT`.
 
 - `ingest.concurrency` controls simultaneous gallery imports. Start at 1 on small hosts.
+- `ingest.decode_memory_mib` (or `FULGORART_DECODE_MEMORY_MIB`) sets a best-effort
+  budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
+  limits are left in place for retry. Total process memory also includes the
+  thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
 - `tagger.batch_size` controls Cloud Run batches. `tagger.local_batch_size`
   controls local inference. Both accept `--batch-size` on the respective command.
 - Explicit WD14 thresholds apply to local inference and are passed to the
@@ -104,6 +108,8 @@ In Docker: `docker compose run --rm cli ingestor x login`. Images go to R2 with
 thumbnails and get queued for tagging, like `gallery-dl` imports.
 
 ## Build and validate
+
+The video import tests use `ffmpeg` and `ffprobe` from FFmpeg on your `PATH`.
 
 ```bash
 cargo build
@@ -179,14 +185,54 @@ Templates and static assets are read from `crates/web/templates` and
 
 ## CLI usage
 
+### Import local images and videos
+
+Pass a file or folder to `cli local`. No metadata files are needed. For a
+native build, use `cargo run --bin fulgorart-cli -- local` with the same arguments.
+
 ```bash
-# Register a local image into DB + R2 and queue a tag job
-cargo run --bin fulgorart-cli -- upload-tool \
-  --file photo.jpg \
+cli local ./photo.jpg --author "Ada" --title "Morning light"
+cli local ./clip.mp4 --author "Ada" --title "Sketch process"
+cli local ./media
+
+# Import a multi-image post with its original source information
+cli local ./pages \
   --source-type pixiv \
   --source-post-id 12345 \
-  --source-post-url https://www.pixiv.net/artworks/12345
+  --source-post-url https://www.pixiv.net/artworks/12345 \
+  --author-id 42 --author-name "Ada" --caption "Two sketches"
 
+# With Docker Compose, mount your files read-only
+docker compose run --rm -v "$PWD/media:/media:ro" cli local /media
+```
+
+The CLI scans folders recursively and accepts a mix of images and videos.
+Original files stay on disk. Each new item gets a SQLite record, and the CLI
+uploads the original and its thumbnail to R2. If a file fails, the CLI continues
+with the remaining files and exits with an error.
+
+- **Images** (JPEG, PNG, GIF and WebP) get WebP thumbnails up to 480 pixels
+  wide and 1920 pixels tall, without upscaling, and enter the automatic tagging queue.
+- **Videos** (MP4, M4V, MOV, WebM, MKV, AVI, OGV, MPG, MPEG, WMV and FLV)
+  get looping GIF previews from the first three seconds, at 8 frames per
+  second and up to 320 pixels on the longest side. Videos use **manual tags
+  only**. Open the video in the gallery to add or remove tags. Playback depends
+  on the browser's support for the original format and codec. Use **Download
+  original** for other formats.
+
+Native video imports require `ffmpeg` and `ffprobe` on your `PATH`. The CLI
+Docker image includes both. Image imports work without FFmpeg.
+
+All metadata flags are optional and apply to the whole command. By default,
+each distinct file gets its own post under `local`, using its SHA-256 as the
+post ID. Supply `--post-id` to group files into one post and `--post-url` to
+link to the original. An author name doubles as the author ID unless you
+provide `--author-id`. Reusing a source and post ID keeps the existing post's
+metadata.
+
+### Other commands
+
+```bash
 # Process pending tag jobs with local WD14
 cargo run --bin fulgorart-cli -- tagger-tool --batch-size 20
 
@@ -232,7 +278,11 @@ After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
 again even if the download archive skips those files. It processes one image
 at a time by default to limit memory use. For parallel uploads, set
 `concurrency = 2` under `[ingest]` in `config/config.toml` or run `cli gallery-dl --concurrency 2 /staging`.
-Each worker can use hundreds of MiB.
+Local and gallery imports stream file hashing and uploads from disk. Completed
+duplicates skip thumbnail generation. Even with parallel uploads, the CLI
+builds one preview at a time. It reads ordinary PNGs row by row and decodes
+most JPEGs at reduced resolution. Progressive JPEGs and formats that need a
+full image buffer can use more memory.
 
 If the SHA-256 matches an `uploading` row, it
 rewrites the original and thumbnail at the existing keys before queuing the

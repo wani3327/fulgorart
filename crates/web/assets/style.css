@@ -323,7 +323,7 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   outline-offset: 2px;
 }
 .blurred { filter: blur(28px); transform: scale(1.12); }
-.fold-badge, #open-viewer span {
+.fold-badge, .video-badge, #open-viewer span {
   position: absolute;
   display: inline-flex;
   align-items: center;
@@ -335,6 +335,7 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   border-radius: 0.45rem;
   pointer-events: none;
 }
+.video-badge { left: var(--gap); bottom: var(--gap); }
 .fold-badge { --icon: var(--stack-icon); top: var(--gap); right: var(--gap); }
 .fold-badge::before { width: 1rem; height: 1rem; }
 
@@ -442,6 +443,12 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
 .artwork { min-width: 0; }
 .artwork .image-panel + .image-panel { margin-top: var(--space); }
 .image-frame { border: 0; padding: 0; background: #181917; }
+#video-player:not([hidden]) {
+  display: block;
+  width: 100%;
+  max-height: min(80vh, 64rem);
+  object-fit: contain;
+}
 #open-viewer {
   display: flex;
   width: 100%;
