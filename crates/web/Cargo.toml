@@ -10,22 +10,19 @@ path = "src/main.rs"
 [dependencies]
 minijinja = { version = "2", features = ["urlencode"] }
 fulgorart-db = { path = "../db" }
-fulgorart-storage = { path = "../storage" }
+fulgorart-storage = { default-features = false, path = "../storage" }
 axum = { version = "0.7", features = ["macros"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 fulgorart-core = { path = "../core" }
-tower = "0.4"
-tower-http = { version = "0.5", features = ["trace"] }
 http = "1"
 base64 = "0.22"
 serde_urlencoded = "0.7"
-hex = "0.4"
 subtle = "2"
+
 [dev-dependencies]
 tempfile = "3"
-reqwest = {version="0.13",features=["json"]}
+reqwest = { version = "0.13", features = ["json"] }

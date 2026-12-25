@@ -184,7 +184,7 @@ mod tests {
         let post = state.db.insert_post(&post, None).await?;
         let asset = state
             .db
-            .claim_image_asset_upload_with_filename(
+            .insert_image_asset_with_filename(
                 Some(post.id),
                 "hash",
                 "key",
@@ -195,9 +195,7 @@ mod tests {
                 "image/png",
                 None,
             )
-            .await?
-            .unwrap()
-            .asset;
+            .await?;
         let tag = state.db.get_or_create_tag("sky", Some("general")).await?;
         state
             .db

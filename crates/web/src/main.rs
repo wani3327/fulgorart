@@ -2,6 +2,7 @@ mod api;
 mod artist;
 mod index;
 mod viewer;
+mod worker;
 
 use std::{
     collections::HashMap,
@@ -233,11 +234,7 @@ fn main() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn run_app() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    fulgorart_core::init_logging("info");
 
     let db_config = DbConfig::from_env();
     let config = WebConfig::from_env();
@@ -250,7 +247,21 @@ async fn run_app() -> anyhow::Result<()> {
         config: config.clone(),
         presigned_urls: Arc::new(RwLock::new(HashMap::new())),
     };
-    let app = Router::new()
+    let app = router(state, worker::routes()?);
+    let addr = format!("0.0.0.0:{}", config.port);
+    tracing::info!("Listening on {}", addr);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn router(state: AppState, workers: Router<AppState>) -> Router {
+    Router::new()
         .route("/style.css", get(get_stylesheet))
         .route("/", get(index::get_index))
         .route("/dashboard", get(get_dashboard))
@@ -261,21 +272,18 @@ async fn run_app() -> anyhow::Result<()> {
         .route("/artists", get(index::directory))
         .route("/image/:id", get(viewer::image))
         .route("/api/images", get(api::list_images))
-        .route("/api/images/:id", get(api::get_image).delete(api::trash_image))
+        .route(
+            "/api/images/:id",
+            get(api::get_image).delete(api::trash_image),
+        )
         .route("/api/images/:id/restore", post(api::restore_image))
         .route("/api/images/:id/tags", post(api::add_tag))
         .route("/api/images/:id/tags/:tag_id", delete(api::delete_tag))
         .route("/api/tags", get(api::list_tags))
         .route("/api/tags/suggest", get(api::suggest_tags))
         .layer(middleware::from_fn_with_state(state.clone(), check_auth))
-        .with_state(state);
-
-    let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("Listening on {}", addr);
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+        .merge(workers)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -295,7 +303,10 @@ mod tests {
         AppState {
             db: Db::connect(db_path).await.unwrap(),
             storage,
-            config: WebConfig { password: None, port: 0 },
+            config: WebConfig {
+                password: None,
+                port: 0,
+            },
             presigned_urls: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -355,6 +366,9 @@ mod tests {
 
         assert_ne!(url, "stale");
         let cached = state.presigned_urls.read().await;
-        assert_eq!(cached.get("key").map(|c| c.url.as_str()), Some(url.as_str()));
+        assert_eq!(
+            cached.get("key").map(|c| c.url.as_str()),
+            Some(url.as_str())
+        );
     }
 }

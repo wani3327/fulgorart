@@ -95,3 +95,17 @@ impl std::str::FromStr for JobStatus {
     }
 }
 pub mod repository;
+
+/// Keep JSON Lines on stdout and prevent SDK and HTTP wire traces from
+/// disclosing authorization headers or signed request URLs at high verbosity.
+pub fn init_logging(default: &str) {
+    use tracing_subscriber::{filter::filter_fn, prelude::*, EnvFilter};
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into()))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter_fn(|m| m.target().starts_with("fulgorart_"))),
+        )
+        .init();
+}

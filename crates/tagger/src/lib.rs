@@ -8,10 +8,12 @@ use ort::{
     value::Tensor,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// Category IDs used in the WD14 `selected_tags.csv`.
 const CAT_CHARACTER: i32 = 4;
+pub const CAT_RATING: i32 = 9;
 const WD14_INPUT_SIZE: u32 = 448;
 
 static ORT_ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
@@ -23,23 +25,19 @@ pub struct TagPrediction {
     pub score: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Deserialize)]
 struct LabelEntry {
     tag_id: i64,
-    /// Raw category integer from the CSV (0=general, 4=character, 9=copyright,
-    /// 1=artist, 5=meta).  The first four rows are ratings and are skipped.
+    name: String,
     category: i32,
 }
 
 impl LabelEntry {
-    fn _category_str(&self) -> &'static str {
+    fn passes(&self, score: f32, general: f32, character: f32) -> bool {
         match self.category {
-            0 => "general",
-            1 => "artist",
-            4 => "character",
-            5 => "meta",
-            9 => "rating",
-            _ => "general",
+            CAT_RATING => true,
+            CAT_CHARACTER => score >= character,
+            _ => score >= general,
         }
     }
 }
@@ -58,16 +56,14 @@ pub struct Wd14Tagger {
     general_threshold: f32,
     /// Minimum score for character / copyright tags to be included.
     character_threshold: f32,
-    /// How many leading rows in the CSV are rating pseudo-tags (skipped in output).
-    rating_count: usize,
+    label_indices: HashMap<i64, usize>,
 }
 
 impl Wd14Tagger {
     /// Load the ONNX model and the labels CSV.
     ///
     /// `labels_path` must point to a WD14 `selected_tags.csv` with columns
-    /// `tag_id,name,category[,count]`.  The first N rows whose `name` starts
-    /// with `"rating:"` are rating tags and are excluded from output.
+    /// `tag_id,name,category[,count]`. Ratings remain in the raw output.
     pub fn new(
         model_path: &str,
         labels_path: &str,
@@ -94,21 +90,24 @@ impl Wd14Tagger {
             .commit_from_file(model_path)
             .map_err(|e| anyhow::anyhow!("Failed to load ONNX model from '{model_path}': {e}"))?;
 
-        let (labels, rating_count) = Self::load_labels(labels_path)
-            .with_context(|| format!("Failed to load labels from '{labels_path}'"))?;
-
-        tracing::info!(
-            label_count = labels.len(),
-            rating_count,
-            "WD14 model loaded"
-        );
+        let labels = csv::Reader::from_path(labels_path)
+            .with_context(|| format!("Cannot open labels CSV '{labels_path}'"))?
+            .deserialize::<LabelEntry>()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("Failed to parse labels CSV")?;
+        let label_indices = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (label.tag_id, i))
+            .collect();
+        tracing::info!(label_count = labels.len(), "WD14 model loaded");
 
         Ok(Wd14Tagger {
             session: Mutex::new(session),
             labels,
             general_threshold,
             character_threshold,
-            rating_count,
+            label_indices,
         })
     }
 
@@ -122,37 +121,10 @@ impl Wd14Tagger {
         )
     }
 
-    /// Parse `selected_tags.csv`.  Returns `(labels, rating_count)`.
-    fn load_labels(path: &str) -> Result<(Vec<LabelEntry>, usize)> {
-        #[derive(Deserialize)]
-        struct Row {
-            tag_id: i64,
-            #[allow(dead_code)]
-            name: String,
-            category: i32,
-            // `count` column is ignored
-        }
-
-        let mut reader = csv::Reader::from_path(path)
-            .with_context(|| format!("Cannot open labels CSV '{path}'"))?;
-
-        let mut all: Vec<LabelEntry> = Vec::new();
-        for result in reader.deserialize::<Row>() {
-            let row = result.context("Failed to parse labels CSV row")?;
-            all.push(LabelEntry {
-                tag_id: row.tag_id,
-                category: row.category,
-            });
-        }
-
-        // The first N rows where the name starts with "rating:" are the rating
-        // pseudo-tags that have no useful threshold semantics.
-        let rating_count = 4; /* all
-                              .iter()
-                              .take_while(|e| e.name.starts_with("rating:"))
-                              .count(); */
-
-        Ok((all, rating_count))
+    pub fn label_name(&self, tag_id: i64) -> Option<&str> {
+        self.label_indices
+            .get(&tag_id)
+            .map(|&i| self.labels[i].name.as_str())
     }
 
     /// Decode, pad to square, resize to 448×448, and convert to a BGR
@@ -162,7 +134,21 @@ impl Wd14Tagger {
 
         let img: DynamicImage =
             image::load_from_memory(image_bytes).context("Failed to decode image")?;
-        let img = img.to_rgb8();
+        let img = img.into_rgb8();
+        // A narrow strip can be cheap to decode but enormous when squared.
+        // Bound both the padded canvas and Lanczos intermediate. Block averaging
+        // writes directly into the destination, even for very wide originals.
+        const MAX_CANVAS: u32 = 2048;
+        let longest = img.width().max(img.height());
+        let img = if longest > MAX_CANVAS {
+            let fit = |n: u32| {
+                let scaled = u64::from(n) * u64::from(WD14_INPUT_SIZE);
+                ((scaled + u64::from(longest) / 2) / u64::from(longest)).max(1) as u32
+            };
+            imageops::thumbnail(&img, fit(img.width()), fit(img.height()))
+        } else {
+            img
+        };
         let (w, h) = img.dimensions();
 
         // Pad to square with a white background.
@@ -223,24 +209,14 @@ impl Wd14Tagger {
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("Failed to extract output tensor: {e}"))?;
 
+        anyhow::ensure!(
+            scores.len() == self.labels.len(),
+            "Model and labels disagree on the number of tags"
+        );
         let mut predictions = Vec::new();
-        for (i, label) in self.labels.iter().enumerate() {
-            let score = *scores.get(i).unwrap_or(&0.0_f32);
-            if i < self.rating_count {
-                // Always include all rating tags regardless of threshold.
-                predictions.push(TagPrediction {
-                    tag_id: label.tag_id,
-                    category_id: label.category,
-                    score,
-                });
-                continue;
-            }
-            let threshold = if label.category == CAT_CHARACTER {
-                self.character_threshold
-            } else {
-                self.general_threshold
-            };
-            if score >= threshold {
+        for (label, &score) in self.labels.iter().zip(scores) {
+            anyhow::ensure!(score.is_finite(), "Invalid model score");
+            if label.passes(score, self.general_threshold, self.character_threshold) {
                 predictions.push(TagPrediction {
                     tag_id: label.tag_id,
                     category_id: label.category,
@@ -256,5 +232,42 @@ impl Wd14Tagger {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         Ok(predictions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_strips_fit_the_model_without_a_source_sized_square() {
+        for (width, height) in [(1, 100_000), (100_000, 1)] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(width, height, image::Rgb([1, 2, 3]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let input = Wd14Tagger::preprocess(png.get_ref()).unwrap();
+            assert_eq!(input.shape(), &[1, 448, 448, 3]);
+            assert_eq!(input[[0, 0, 0, 0]], 255.);
+            assert_eq!(input[[0, 223, 223, 0]], 3.);
+            assert_eq!(input[[0, 223, 223, 2]], 1.);
+        }
+    }
+
+    #[test]
+    fn ratings_bypass_thresholds_and_characters_have_a_higher_cutoff() {
+        let passes = |category, score| {
+            LabelEntry {
+                tag_id: 1,
+                category,
+                name: "tag".into(),
+            }
+            .passes(score, 0.35, 0.75)
+        };
+        assert!(passes(9, 0.01));
+        assert!(passes(0, 0.35));
+        assert!(!passes(0, 0.34));
+        assert!(!passes(4, 0.74));
+        assert!(passes(4, 0.75));
     }
 }

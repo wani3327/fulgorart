@@ -50,9 +50,8 @@ impl XAppConfig {
     pub fn from_env(default_token_path: PathBuf) -> Result<Self> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Ok(Self {
-            client_id: var("FULGORART_X_CLIENT_ID").context(
-                "FULGORART_X_CLIENT_ID must be set (OAuth 2.0 client ID of your X app)",
-            )?,
+            client_id: var("FULGORART_X_CLIENT_ID")
+                .context("FULGORART_X_CLIENT_ID must be set (OAuth 2.0 client ID of your X app)")?,
             client_secret: var("FULGORART_X_CLIENT_SECRET"),
             redirect_uri: var("FULGORART_X_REDIRECT_URI")
                 .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_owned()),
@@ -78,11 +77,12 @@ impl XTokens {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| {
             format!(
-                "No X login found at '{}'. Run `cli ingestor x login` first",
+                "No X login found at '{}'. Run `cli import ingestor x login` first",
                 path.display()
             )
         })?;
-        serde_json::from_str(&text).with_context(|| format!("Corrupt token file '{}'", path.display()))
+        serde_json::from_str(&text)
+            .with_context(|| format!("Corrupt token file '{}'", path.display()))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -123,7 +123,8 @@ fn now_secs() -> u64 {
 
 fn random_urlsafe(bytes: usize) -> Result<String> {
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf).map_err(|e| anyhow::anyhow!("No system randomness available: {e}"))?;
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| anyhow::anyhow!("No system randomness available: {e}"))?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
@@ -176,10 +177,7 @@ fn code_from_redirect(redirected: &str, expected_state: &str) -> Result<String> 
     if params.get("state").map(String::as_str) != Some(expected_state) {
         bail!("State mismatch: this URL is not from the login link just printed");
     }
-    params
-        .get("code")
-        .cloned()
-        .context("No `code` in the URL")
+    params.get("code").cloned().context("No `code` in the URL")
 }
 
 /// Second half: exchange the redirect for tokens, look up the user, save.
@@ -246,8 +244,7 @@ async fn token_request(
     let response = request.form(&form).send().await?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        bail!("X token endpoint returned {status}: {body}");
+        bail!("X token endpoint returned {status}");
     }
     Ok(response.json().await?)
 }
@@ -257,6 +254,7 @@ pub struct XAdapter {
     config: XAppConfig,
     client: reqwest::Client,
     tokens: Mutex<XTokens>,
+    read_only: bool,
 }
 
 impl XAdapter {
@@ -266,6 +264,15 @@ impl XAdapter {
             config,
             client: reqwest::Client::new(),
             tokens: Mutex::new(tokens),
+            read_only: false,
+        })
+    }
+
+    /// Dry runs cannot consume a single-use refresh token or rewrite credentials.
+    pub fn read_only(config: XAppConfig) -> Result<Self> {
+        Ok(Self {
+            read_only: true,
+            ..Self::new(config)?
         })
     }
 
@@ -277,8 +284,11 @@ impl XAdapter {
     async fn access_token(&self, force_refresh: bool) -> Result<String> {
         let mut tokens = self.tokens.lock().await;
         if force_refresh || tokens.expired() {
+            if self.read_only {
+                bail!("X token needs refresh. Run `cli import ingestor x login` before a dry run");
+            }
             let refresh_token = tokens.refresh_token.clone().context(
-                "X access token expired and there is no refresh token; run `cli ingestor x login`",
+                "X access token expired and there is no refresh token; run `cli import ingestor x login`",
             )?;
             let response = token_request(
                 &self.client,
@@ -289,7 +299,7 @@ impl XAdapter {
                 ],
             )
             .await
-            .context("Failed to refresh the X token; run `cli ingestor x login` again")?;
+            .context("Failed to refresh the X token; run `cli import ingestor x login` again")?;
             tokens.access_token = response.access_token;
             tokens.refresh_token = response.refresh_token.or(Some(refresh_token));
             tokens.expires_at = now_secs() + response.expires_in.unwrap_or(7200);
@@ -543,7 +553,9 @@ mod tests {
         assert_eq!(params["scope"], SCOPES);
         assert_eq!(params["state"], start.state);
         assert_eq!(params["code_challenge"], pkce_challenge(&start.verifier));
-        assert!(start.authorize_url.contains("scope=tweet.read%20users.read"));
+        assert!(start
+            .authorize_url
+            .contains("scope=tweet.read%20users.read"));
     }
 
     #[test]
@@ -551,7 +563,11 @@ mod tests {
         let url = "http://127.0.0.1:8765/callback?state=abc&code=xyz";
         assert_eq!(code_from_redirect(url, "abc").unwrap(), "xyz");
         assert!(code_from_redirect(url, "other").is_err());
-        assert!(code_from_redirect("http://127.0.0.1:8765/callback?error=access_denied&state=abc", "abc").is_err());
+        assert!(code_from_redirect(
+            "http://127.0.0.1:8765/callback?error=access_denied&state=abc",
+            "abc"
+        )
+        .is_err());
         assert!(code_from_redirect("xyz", "abc").is_err());
     }
 
@@ -606,13 +622,18 @@ mod tests {
         );
         assert!(page.posts[1].image_urls.is_empty(), "videos are skipped");
         // author missing from includes still gives a working URL
-        assert_eq!(page.posts[1].source_post_url, "https://x.com/i/status/test-2");
+        assert_eq!(
+            page.posts[1].source_post_url,
+            "https://x.com/i/status/test-2"
+        );
         assert!(page.posts[2].image_urls.is_empty());
     }
 
     #[test]
     fn last_page_has_no_cursor() {
-        let page = parse_liked_page(serde_json::from_str(r#"{"meta": {"result_count": 0}}"#).unwrap()).unwrap();
+        let page =
+            parse_liked_page(serde_json::from_str(r#"{"meta": {"result_count": 0}}"#).unwrap())
+                .unwrap();
         assert!(page.posts.is_empty());
         assert!(page.next_cursor.is_none());
     }

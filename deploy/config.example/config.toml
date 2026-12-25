@@ -3,6 +3,9 @@
 port = 3000 # match the container port in compose.yaml
 
 [database]
+backend = "sqlite"
+# On remote workers use backend = "remote" and set the web origin below.
+# endpoint = "https://gallery.example.ts.net"
 path = "/data/fulgorart.db" # for local cargo runs use "./data/fulgorart.db"
 
 [storage]
@@ -25,16 +28,10 @@ abort_after = 20
 # token_path = "/data/x-token.json"
 
 [tagger]
-batch_size = 150 # Cloud Run
-local_batch_size = 20
+batch_size = 20 # cli tag, range 1..100
 # These thresholds override local and remote WD14 defaults.
 # general_threshold = 0.35
 # character_threshold = 0.75
 # Native model paths. Container environment variables take precedence.
 # model_path = "./models/wd14-convnext.onnx"
 # labels_path = "./models/selected_tags.csv"
-
-[tagger.cloud_run]
-# project_id = "my-project"
-# region = "us-west1"
-# job_name = "fulgorart-tagger"

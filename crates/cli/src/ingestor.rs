@@ -1,4 +1,4 @@
-//! `cli ingestor <service>`: pull liked posts from a service into R2 + the DB.
+//! `cli import ingestor <service>`: pull liked posts from a service into R2 + the DB.
 //!
 //! Each service is a `SourceAdapter` from `fulgorart-ingestor`; the paging,
 //! dedup and storage below are shared. To add a service: implement the
@@ -7,14 +7,14 @@
 use std::io::{self, BufRead as _, Write as _};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use crate::import::MediaStore;
+use anyhow::Result;
 use clap::{Args as ClapArgs, Subcommand};
-use fulgorart_db::{Db, DbConfig};
+use fulgorart_core::repository::{ImportRepository, MediaPosition, SourceLookup};
 use fulgorart_ingestor::{
     x::{self as x_api, XAppConfig},
     SourceAdapter, SourcePost, XAdapter,
 };
-use fulgorart_storage::R2Client;
 
 use crate::import::{self, ImportAuthor, ImportImage, ImportOutcome, ImportPost};
 
@@ -67,7 +67,12 @@ pub async fn run(args: Args) -> Result<()> {
         Source::X(x) => match x.command {
             Some(XCommand::Login) => x_login(&x_config()?).await,
             None => {
-                let adapter = XAdapter::new(x_config()?)?;
+                let config = x_config()?;
+                let adapter = if x.options.dry_run {
+                    XAdapter::read_only(config)?
+                } else {
+                    XAdapter::new(config)?
+                };
                 println!("source=x user=@{}", adapter.username().await);
                 ingest_with(&adapter, &x.options).await
             }
@@ -78,7 +83,7 @@ pub async fn run(args: Args) -> Result<()> {
 /// X app settings; the token file defaults to sitting next to the DB, so it
 /// lives in the same volume in Docker.
 fn x_config() -> Result<XAppConfig> {
-    let db_path = DbConfig::from_env().path;
+    let db_path = fulgorart_core::config::database_path();
     let default_token_path = db_path
         .parent()
         .map(|dir| dir.join("x-token.json"))
@@ -88,7 +93,10 @@ fn x_config() -> Result<XAppConfig> {
 
 async fn x_login(config: &XAppConfig) -> Result<()> {
     let start = x_api::login_start(config)?;
-    println!("1. Open this URL and approve access:\n\n{}\n", start.authorize_url);
+    println!(
+        "1. Open this URL and approve access:\n\n{}\n",
+        start.authorize_url
+    );
     println!(
         "2. Your browser is then sent to {} (the page may fail to load; that's fine).",
         config.redirect_uri
@@ -109,13 +117,8 @@ async fn x_login(config: &XAppConfig) -> Result<()> {
 }
 
 async fn ingest_with(adapter: &dyn SourceAdapter, options: &IngestOptions) -> Result<()> {
-    let db = crate::connect_db().await?;
-    let r2 = if options.dry_run {
-        None
-    } else {
-        Some(crate::connect_r2().await?)
-    };
-    let summary = ingest(adapter, &db, r2.as_ref(), options).await?;
+    let backend = crate::backend::connect(options.dry_run).await?;
+    let summary = ingest(adapter, backend.repo.as_ref(), &backend.storage, options).await?;
     println!(
         "pages={} new_posts={} known_posts={} uploaded_images={} duplicate_images={} failed_images={}{}",
         summary.pages,
@@ -129,6 +132,11 @@ async fn ingest_with(adapter: &dyn SourceAdapter, options: &IngestOptions) -> Re
         } else {
             ""
         }
+    );
+    anyhow::ensure!(
+        summary.failed == 0,
+        "{} image(s) failed to import",
+        summary.failed
     );
     Ok(())
 }
@@ -145,11 +153,11 @@ pub struct IngestSummary {
 }
 
 /// Walk liked posts newest-first and import the ones not in the DB yet.
-/// `r2 = None` is a dry run: nothing is downloaded or written.
+/// A dry run performs source lookups without downloading or storing media.
 pub async fn ingest(
     adapter: &dyn SourceAdapter,
-    db: &Db,
-    r2: Option<&R2Client>,
+    db: &dyn ImportRepository,
+    store: &dyn MediaStore,
     options: &IngestOptions,
 ) -> Result<IngestSummary> {
     let mut summary = IngestSummary::default();
@@ -167,41 +175,56 @@ pub async fn ingest(
         for post in page.posts.iter().filter(|p| !p.image_urls.is_empty()) {
             with_images += 1;
             if db
-                .get_post_by_source(adapter.source_type(), &post.source_post_id)
+                .lookup_source_post(SourceLookup {
+                    source_type: adapter.source_type().to_owned(),
+                    source_post_id: post.source_post_id.clone(),
+                })
                 .await?
-                .is_some()
             {
                 known_on_page += 1;
                 continue;
             }
             summary.new_posts += 1;
 
-            let Some(r2) = r2 else {
+            if options.dry_run {
                 println!(
                     "would_import post={} images={}",
                     post.source_post_url,
                     post.image_urls.len()
                 );
                 continue;
-            };
+            }
             for (index, url) in post.image_urls.iter().enumerate() {
-                match import_image(adapter, db, r2, post, index, url).await {
+                match import_image(adapter, db, store, post, index, url).await {
                     Ok(ImportOutcome::Uploaded { image_id, key }) => {
                         summary.uploaded += 1;
-                        println!("uploaded post={} image_id={image_id} key={key}", post.source_post_url);
+                        println!(
+                            "uploaded post={} image_id={image_id} key={key}",
+                            post.source_post_url
+                        );
                     }
                     Ok(ImportOutcome::Duplicate { sha256, promoted }) => {
                         summary.duplicates += 1;
-                        let action = if promoted { "promoted" } else { "skipped_duplicate" };
+                        let action = if promoted {
+                            "promoted"
+                        } else {
+                            "skipped_duplicate"
+                        };
                         println!("{action} post={} sha256={sha256}", post.source_post_url);
                     }
                     Ok(ImportOutcome::Rejected(reason)) => {
                         summary.failed += 1;
-                        eprintln!("image_rejected post={} url={url} reason={reason}", post.source_post_url);
+                        eprintln!(
+                            "image_rejected post={} index={index} reason={reason}",
+                            post.source_post_url
+                        );
                     }
                     Err(error) => {
                         summary.failed += 1;
-                        eprintln!("image_failed post={} url={url} error={error:#}", post.source_post_url);
+                        eprintln!(
+                            "image_failed post={} index={index} error={error:#}",
+                            post.source_post_url
+                        );
                     }
                 }
             }
@@ -223,8 +246,8 @@ pub async fn ingest(
 /// Download one image of `post` and store it through the shared import path.
 async fn import_image(
     adapter: &dyn SourceAdapter,
-    db: &Db,
-    r2: &R2Client,
+    db: &dyn ImportRepository,
+    store: &dyn MediaStore,
     post: &SourcePost,
     index: usize,
     url: &str,
@@ -232,12 +255,16 @@ async fn import_image(
     let (bytes, _content_type) = adapter
         .download_image(url)
         .await
-        .with_context(|| format!("download {url}"))?;
+        .map_err(|_| anyhow::anyhow!("could not download image"))?;
     let import_post = ImportPost {
         source_type: adapter.source_type().to_owned(),
         source_post_id: post.source_post_id.clone(),
         source_post_url: post.source_post_url.clone(),
         posted_at: post.posted_at.clone(),
+        position: Some(MediaPosition {
+            index: index.try_into()?,
+            count: post.image_urls.len().try_into()?,
+        }),
         title: None,
         caption: post.caption.clone(),
         raw_json: post.raw_json.clone(),
@@ -250,7 +277,7 @@ async fn import_image(
     };
     import::import_image(
         db,
-        r2,
+        store,
         &import_post,
         ImportImage {
             data: import::Original::Bytes(bytes),
@@ -261,12 +288,12 @@ async fn import_image(
     .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use fulgorart_db::GalleryImportPostArgs;
     use bytes::Bytes;
+    use fulgorart_db::{Db, GalleryImportPostArgs};
     use fulgorart_ingestor::LikedPage;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -317,16 +344,29 @@ mod tests {
             rand_suffix()
         ));
         let db = Db::connect(&path).await.unwrap();
-        db.insert_post(
-            &GalleryImportPostArgs {
-                source_type: "fake",
-                source_post_id: id,
-                source_post_url: "https://example.invalid/known",
-                uploaded_at: None,
-                title: None,
-                caption: None,
-                raw_json: None,
-            },
+        let post = db
+            .insert_post(
+                &GalleryImportPostArgs {
+                    source_type: "fake",
+                    source_post_id: id,
+                    source_post_url: "https://example.invalid/known",
+                    uploaded_at: None,
+                    title: None,
+                    caption: None,
+                    raw_json: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        db.insert_image_asset(
+            Some(post.id),
+            "known",
+            "known",
+            None,
+            None,
+            None,
+            "image/png",
             None,
         )
         .await
@@ -358,7 +398,9 @@ mod tests {
     #[tokio::test]
     async fn stops_at_first_fully_known_page() {
         let (adapter, db) = (adapter(), db_with_known_post("known").await);
-        let summary = ingest(&adapter, &db, None, &options(10, false)).await.unwrap();
+        let summary = ingest(&adapter, &db, &None, &options(10, false))
+            .await
+            .unwrap();
         assert_eq!(adapter.fetched.load(Ordering::SeqCst), 2);
         assert_eq!((summary.new_posts, summary.known_posts), (2, 1));
         assert!(!summary.hit_page_limit);
@@ -367,7 +409,9 @@ mod tests {
     #[tokio::test]
     async fn full_keeps_paging_past_known_posts() {
         let (adapter, db) = (adapter(), db_with_known_post("known").await);
-        let summary = ingest(&adapter, &db, None, &options(10, true)).await.unwrap();
+        let summary = ingest(&adapter, &db, &None, &options(10, true))
+            .await
+            .unwrap();
         assert_eq!(summary.pages, 3);
         assert_eq!((summary.new_posts, summary.known_posts), (3, 1));
     }
@@ -375,7 +419,9 @@ mod tests {
     #[tokio::test]
     async fn respects_max_pages() {
         let (adapter, db) = (adapter(), db_with_known_post("known").await);
-        let summary = ingest(&adapter, &db, None, &options(1, true)).await.unwrap();
+        let summary = ingest(&adapter, &db, &None, &options(1, true))
+            .await
+            .unwrap();
         assert_eq!(adapter.fetched.load(Ordering::SeqCst), 1);
         assert_eq!(summary.new_posts, 2);
         assert!(summary.hit_page_limit);

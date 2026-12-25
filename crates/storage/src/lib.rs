@@ -1,14 +1,23 @@
+mod signed;
+pub use signed::download_signed;
+#[cfg(feature = "preview")]
+pub use signed::{upload_signed_bytes, upload_signed_file};
+
+#[cfg(feature = "preview")]
 mod preview;
+#[cfg(feature = "preview")]
 pub use preview::{image_preview, Preview};
 
 use anyhow::{Context, Result};
 use aws_sdk_s3::primitives::ByteStream;
+#[cfg(feature = "preview")]
 use base64::Engine;
+#[cfg(feature = "preview")]
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tracing::instrument;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct R2Config {
     pub bucket: String,
     pub endpoint: String,
@@ -76,11 +85,8 @@ impl R2Client {
             .key(key)
             .send()
             .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to get object {key} from bucket {}: {e:?}",
-                    self.bucket
-                )
+            .map_err(|_| {
+                anyhow::anyhow!("Failed to get object {key} from bucket {}", self.bucket)
             })?;
 
         let data = output
@@ -114,22 +120,25 @@ impl R2Client {
             .set_checksum_sha256(sha256)
             .content_type(content_type)
             .send()
-            .await?;
+            .await
+            .map_err(|_| anyhow::anyhow!("Failed to upload R2 object"))?;
         Ok(())
     }
 
     /// Upload an in-memory download without copying the original bytes.
+    #[cfg(feature = "preview")]
     pub async fn upload_bytes_with_thumbnail(
         &self,
         key_base: &str,
         data: bytes::Bytes,
         preview: Preview,
+        digest: [u8; 32],
     ) -> Result<()> {
         self.put(
             &original_key(key_base),
             ByteStream::from(data),
             preview.content_type,
-            None,
+            Some(base64::engine::general_purpose::STANDARD.encode(digest)),
         )
         .await?;
         self.upload(
@@ -141,6 +150,7 @@ impl R2Client {
     }
 
     /// Stream the original directly from disk, including on SDK retries.
+    #[cfg(feature = "preview")]
     pub async fn upload_file_with_thumbnail(
         &self,
         key_base: &str,
@@ -175,7 +185,7 @@ impl R2Client {
         )
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self, filename))]
     pub async fn presigned_object_url(
         &self,
         key: &str,
@@ -183,6 +193,7 @@ impl R2Client {
         content_type: &str,
         filename: &str,
     ) -> Result<String> {
+        let filename = download_filename(filename);
         self.presigned_url(
             key,
             ttl,
@@ -219,25 +230,19 @@ impl R2Client {
             .response_content_disposition(disposition)
             .presigned(presigning_config)
             .await
-            .with_context(|| format!("Failed to presign object URL for key {key}"))?;
+            .map_err(|_| anyhow::anyhow!("Failed to presign object URL"))?;
 
         Ok(presigned_request.uri().to_string())
-    }
-
-    pub fn canonical_key_base(category: &str, filename: &str) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        format!("{category}/{filename}.{now}")
     }
 }
 
 pub fn original_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/original")
 }
 
 pub fn thumbnail_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/thumbnail")
 }
 
@@ -246,5 +251,40 @@ pub fn thumbnail_content_type(original: &str) -> &'static str {
         "image/gif"
     } else {
         "image/webp"
+    }
+}
+
+// The response override goes into a URL and eventually a quoted HTTP header.
+// Apply the same limits to legacy filenames and local imports.
+fn download_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .take(255)
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\' | '/') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    match clean.trim() {
+        "" | "." | ".." => "download".into(),
+        valid => valid.to_owned(),
+    }
+}
+
+#[test]
+fn attachment_filename_is_bounded_and_safe_to_quote() {
+    assert_eq!(download_filename("a\"\r\n/b\\c"), "a____b_c");
+    assert_eq!(download_filename(&"字".repeat(300)).chars().count(), 255);
+    assert_eq!(download_filename(".."), "download");
+}
+
+#[test]
+fn legacy_key_bases_resolve_the_same_for_local_and_signed_transfers() {
+    for base in ["r2://images/test", "images/test"] {
+        assert_eq!(original_key(base), "images/test/original");
+        assert_eq!(thumbnail_key(base), "images/test/thumbnail");
     }
 }

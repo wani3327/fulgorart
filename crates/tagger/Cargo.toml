@@ -5,17 +5,10 @@ edition = "2021"
 autobins = false
 
 [dependencies]
-tokio = { workspace = true }
-fulgorart-core = { path = "../core" }
 serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "api-24", "copy-dylibs", "tracing", "load-dynamic", "ndarray"] }
 ndarray = "0.17"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 csv = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
-bytes = "1"

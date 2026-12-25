@@ -64,6 +64,7 @@ pub(super) fn parse(kwdict: &Value) -> Result<Entry> {
                 .find_map(|k| string(kw, k)),
             raw_json: (!raw.is_empty()).then(|| Value::Object(raw).to_string()),
             author,
+            position: None,
         },
         source_url: string(kw, "url"),
     })
@@ -99,7 +100,9 @@ fn author(category: &str, kw: &Map<String, Value>) -> Option<ImportAuthor> {
         .iter()
         .find_map(|k| kw.get(*k).and_then(Value::as_object))?;
     let id = string(obj, "id").or_else(|| string(obj, "userId"))?;
-    let name = ["name", "full_name", "nick"].iter().find_map(|k| string(obj, k));
+    let name = ["name", "full_name", "nick"]
+        .iter()
+        .find_map(|k| string(obj, k));
     let (url, profile_url) = if category == "pixiv" {
         (
             Some(format!("https://www.pixiv.net/users/{id}")),
@@ -169,8 +172,14 @@ mod tests {
         assert_eq!(post.caption.as_deref(), Some("猫猫"));
         let author = post.author.as_ref().unwrap();
         assert_eq!(author.source_author_id, "42");
-        assert_eq!(author.url.as_deref(), Some("https://www.pixiv.net/users/42"));
-        assert_eq!(author.profile_url.as_deref(), Some("https://images.example.invalid/u.png"));
+        assert_eq!(
+            author.url.as_deref(),
+            Some("https://www.pixiv.net/users/42")
+        );
+        assert_eq!(
+            author.profile_url.as_deref(),
+            Some("https://images.example.invalid/u.png")
+        );
         assert!(entry.source_url.unwrap().ends_with("0_p0.png"));
         let raw: Value = serde_json::from_str(post.raw_json.as_deref().unwrap()).unwrap();
         assert_eq!(raw["tags"][1], "オリジナル");
@@ -206,7 +215,10 @@ mod tests {
             "title": "post", "user": {"userId": "777", "name": "test-user"}
         }))
         .unwrap();
-        assert_eq!(entry.post.source_post_url, "https://www.fanbox.cc/@test-creator/posts/test-post");
+        assert_eq!(
+            entry.post.source_post_url,
+            "https://www.fanbox.cc/@test-creator/posts/test-post"
+        );
         assert_eq!(entry.post.author.unwrap().source_author_id, "777");
 
         let other = parse(&json!({"category": "somesite", "id": 5})).unwrap();
@@ -220,8 +232,11 @@ mod tests {
     #[test]
     #[ignore]
     fn real_dump_parses() {
-        let Ok(path) = std::env::var("FULGORART_GDL_DUMP") else { return };
-        let dump: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let Ok(path) = std::env::var("FULGORART_GDL_DUMP") else {
+            return;
+        };
+        let dump: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut stems = Vec::new();
         for message in dump.iter().filter(|m| m[0] == 3) {
             let entry = parse(&message[2]).unwrap_or_else(|e| panic!("{e:#}: {}", message[2]));
@@ -237,6 +252,9 @@ mod tests {
     #[test]
     fn disk_stem_drops_pixiv_hash() {
         assert_eq!(disk_stem(&pixiv()).as_deref(), Some("0_p0"));
-        assert_eq!(disk_stem(&json!({"filename": "a-b_p1", "hash": ""})).as_deref(), Some("a-b_p1"));
+        assert_eq!(
+            disk_stem(&json!({"filename": "a-b_p1", "hash": ""})).as_deref(),
+            Some("a-b_p1")
+        );
     }
 }

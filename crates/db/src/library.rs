@@ -90,10 +90,10 @@ fn restrict_ratings(sql: &mut QueryBuilder<Sqlite>, max: Option<i64>) {
 fn visible_images(max: Option<i64>) -> QueryBuilder<'static, Sqlite> {
     let mut sql = QueryBuilder::new("WITH visible AS ");
     if let Some(limit) = max {
-        sql.push("MATERIALIZED (SELECT a.id, a.post_id FROM image_asset a WHERE a.deleted_at IS NULL AND ")
+        sql.push("MATERIALIZED (SELECT a.id, a.post_id FROM image_asset a WHERE a.upload_expires_at IS NULL AND a.deleted_at IS NULL AND ")
             .push(RATING).push(" BETWEEN 0 AND ").push_bind(limit).push(") ");
     } else {
-        sql.push("(SELECT id, post_id FROM image_asset WHERE deleted_at IS NULL) ");
+        sql.push("(SELECT id, post_id FROM image_asset WHERE upload_expires_at IS NULL AND deleted_at IS NULL) ");
     }
     sql
 }
@@ -128,7 +128,7 @@ impl GalleryFilter {
         });
         sql.push(
             " AS sort_value FROM image_asset a
-            LEFT JOIN post p ON p.id = a.post_id WHERE a.deleted_at IS ",
+            LEFT JOIN post p ON p.id = a.post_id WHERE a.upload_expires_at IS NULL AND a.deleted_at IS ",
         );
         sql.push(if self.trash { "NOT NULL" } else { "NULL" });
         if let Some(id) = post {
@@ -291,7 +291,7 @@ impl Db {
                     (SELECT status FROM tag_job WHERE image_id = a.id ORDER BY id DESC LIMIT 1) AS status
                FROM image_asset a LEFT JOIN post p ON p.id = a.post_id
                LEFT JOIN author u ON u.id = p.author_id
-              WHERE a.id = ? AND (a.deleted_at IS NOT NULL) = ?"),
+              WHERE a.id = ? AND a.upload_expires_at IS NULL AND (a.deleted_at IS NOT NULL) = ?"),
         ).bind(id).bind(trash).fetch_optional(&self.pool).await?;
         Ok(row.map(|row| (row.asset, row.metadata)))
     }
@@ -310,7 +310,7 @@ impl Db {
     pub async fn set_trashed(&self, id: i64, trash: bool) -> Result<bool> {
         let result = sqlx::query(
             "UPDATE image_asset SET deleted_at = CASE WHEN ? THEN datetime('now') END
-            WHERE id = ? AND (deleted_at IS NULL) = ?",
+            WHERE id = ? AND upload_expires_at IS NULL AND (deleted_at IS NULL) = ?",
         )
         .bind(trash)
         .bind(id)

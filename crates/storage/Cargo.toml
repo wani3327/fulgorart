@@ -8,24 +8,21 @@ aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
 aws-credential-types = "1"
 base64 = "0.22"
 tokio = { workspace = true }
-serde = { workspace = true }
-thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 bytes = "1"
-chrono = { workspace = true }
 image = { optional = true, version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-webp = {version="0.3.1",optional=true}
-jpeg-decoder = { optional=true, version = "0.3.2", default-features = false }
-png = {version="0.18",optional=true}
+webp = { version = "0.3.1", optional = true }
+jpeg-decoder = { optional = true, version = "0.3.2", default-features = false }
+png = { version = "0.18", optional = true }
 fulgorart-core = { path = "../core" }
 reqwest = { version = "0.13", features = ["stream"] }
-tokio-util = {version = "0.7",features=["io"]}
+tokio-util = { version = "0.7", features = ["io"] }
 hex = "0.4"
 
 [features]
 default = ["preview"]
-preview = ["dep:image","dep:webp","dep:jpeg-decoder","dep:png"]
+preview = ["dep:image", "dep:webp", "dep:jpeg-decoder", "dep:png"]
 
 [dev-dependencies]
 tempfile = "3"

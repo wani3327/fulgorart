@@ -7,6 +7,7 @@ fn cli(dir: &Path) -> Command {
 }
 
 #[test]
+#[cfg(feature = "import")]
 fn pipeline_uses_toml_with_env_overrides_and_keeps_secrets_private() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("config");
@@ -22,7 +23,7 @@ fn pipeline_uses_toml_with_env_overrides_and_keeps_secrets_private() {
     )
     .unwrap();
     let out = cli(tmp.path())
-        .args(["gallery-dl", "--help"])
+        .args(["import", "gallery-dl", "--help"])
         .env("GDL_CONCURRENCY", "7")
         .output()
         .unwrap();
@@ -68,17 +69,19 @@ fn example_loads_and_invalid_settings_stop_before_import() {
 }
 
 #[test]
+#[cfg(feature = "import")]
 fn legacy_dotenv_still_works() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join(".env"), "GDL_CONCURRENCY=3").unwrap();
     let out = cli(tmp.path())
-        .args(["gallery-dl", "--help"])
+        .args(["import", "gallery-dl", "--help"])
         .output()
         .unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("GDL_CONCURRENCY=3"));
 }
 
+#[cfg(all(feature = "import", feature = "sqlite"))]
 #[tokio::test]
 async fn decode_budget_rejects_large_frames_before_claim_or_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
@@ -98,7 +101,7 @@ async fn decode_budget_rejects_large_frames_before_claim_or_cleanup() {
         .env("FULGORART_CONFIG_DIR", tmp.path())
         .env("FULGORART_DB_PATH", &db_path)
         .env("FULGORART_R2_ENDPOINT", "http://127.0.0.1:1")
-        .args(["gallery-dl", "--remove-imported", "stage"])
+        .args(["import", "gallery-dl", "--remove-imported", "stage"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -107,4 +110,26 @@ async fn decode_budget_rejects_large_frames_before_claim_or_cleanup() {
     let db = fulgorart_db::Db::connect(&db_path).await.unwrap();
     assert!(db.get_post_by_source("pixiv", "1").await.unwrap().is_none());
     assert!(db.list_image_assets(1, 10).await.unwrap().is_empty());
+}
+
+#[test]
+fn legacy_cloud_settings_warn_without_disclosing_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("config");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        r#"
+        [database]
+        backend = "remote"
+        endpoint = "https://worker.example"
+        [tagger.cloud_run]
+        project_id = "private"
+    "#,
+    )
+    .unwrap();
+    let out = cli(tmp.path()).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(warning.contains("deprecated") && !warning.contains("private"));
 }

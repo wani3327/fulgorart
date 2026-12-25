@@ -1,4 +1,4 @@
-//! `cli gallery-dl`: import files downloaded by gallery-dl.
+//! `cli import gallery-dl`: import files downloaded by gallery-dl.
 //!
 //! Metadata comes from the `<file>.<ext>.json` sidecars gallery-dl writes with
 //! `--write-metadata` (default), or from a `gallery-dl -J` dump. Each image is
@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
-use fulgorart_db::Db;
-use fulgorart_storage::R2Client;
+use fulgorart_core::repository::ImportRepository;
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -60,7 +59,7 @@ impl Items {
     }
 }
 
-pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
+pub async fn run(args: Args) -> Result<()> {
     let mut summary = Summary::default();
     let items = match &args.json_file {
         None => items_from_sidecars(&args.image_dir, &mut summary)?,
@@ -78,9 +77,10 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
         }
     };
 
+    let backend = crate::backend::connect(false).await?;
     import_items(
-        db,
-        Arc::new(r2.clone()),
+        backend.repo,
+        Arc::new(backend.storage),
         items,
         args.concurrency,
         args.remove_imported,
@@ -90,7 +90,7 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
 }
 
 async fn import_items(
-    db: &Db,
+    db: Arc<dyn ImportRepository>,
     store: Arc<dyn MediaStore>,
     mut items: Items,
     concurrency: NonZeroUsize,
@@ -106,10 +106,10 @@ async fn import_items(
             let Some(item) = items.next(summary) else {
                 break;
             };
-            let db = db.clone();
+            let db = Arc::clone(&db);
             let store = Arc::clone(&store);
             tasks.spawn(async move {
-                let result = import_file(&db, store.as_ref(), &item).await;
+                let result = import_file(db.as_ref(), store.as_ref(), &item).await;
                 (item, result)
             });
         }
@@ -145,7 +145,11 @@ async fn import_items(
     summary.finish()
 }
 
-async fn import_file(db: &Db, store: &dyn MediaStore, item: &WorkItem) -> Result<ImportOutcome> {
+async fn import_file(
+    db: &dyn ImportRepository,
+    store: &dyn MediaStore,
+    item: &WorkItem,
+) -> Result<ImportOutcome> {
     let image = ImportImage::file(&item.path, item.entry.source_url.clone())?;
     import::import_image(db, store, &item.entry.post, image).await
 }
@@ -271,6 +275,8 @@ impl<'de> Visitor<'de> for Dump<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use fulgorart_db::Db;
     use serde_json::json;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -288,19 +294,34 @@ mod tests {
     #[test]
     fn concurrency_defaults_to_one_and_rejects_zero() {
         use clap::Parser;
-        let cli = crate::Cli::try_parse_from(["cli", "gallery-dl", "dir"]).unwrap();
-        let crate::Commands::GalleryDl(args) = cli.command else { panic!() };
+        let cli = crate::Cli::try_parse_from(["cli", "import", "gallery-dl", "dir"]).unwrap();
+        let crate::Commands::Import(crate::ImportCommand::GalleryDl(args)) = cli.command else {
+            panic!()
+        };
         assert_eq!(args.concurrency.get(), 1);
-        assert!(crate::Cli::try_parse_from(["cli", "gallery-dl", "--concurrency", "0", "dir"]).is_err());
+        assert!(crate::Cli::try_parse_from([
+            "cli",
+            "import",
+            "gallery-dl",
+            "--concurrency",
+            "0",
+            "dir"
+        ])
+        .is_err());
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn uploads_overlap_and_duplicates_only_upload_once() {
         struct Store(tokio::sync::Barrier);
 
         #[async_trait::async_trait]
         impl MediaStore for Store {
-            async fn upload_with_thumbnail(&self, _: &str, _: crate::import::Media) -> Result<()> {
+            async fn upload_with_thumbnail(
+                &self,
+                _: &fulgorart_core::repository::Upload,
+                _: crate::import::Media,
+            ) -> Result<()> {
                 // Neither upload can finish until both distinct images reach storage.
                 self.0.wait().await;
                 Ok(())
@@ -309,7 +330,9 @@ mod tests {
 
         let dir = temp_dir("parallel");
         for (id, width) in [(1, 4), (2, 5), (3, 4), (4, 4)] {
-            image::RgbImage::new(width, 3).save(dir.join(format!("{id}.png"))).unwrap();
+            image::RgbImage::new(width, 3)
+                .save(dir.join(format!("{id}.png")))
+                .unwrap();
             std::fs::write(dir.join(format!("{id}.png.json")), kwdict(id).to_string()).unwrap();
         }
         let mut summary = Summary::default();
@@ -318,19 +341,87 @@ mod tests {
         let store = Arc::new(Store(tokio::sync::Barrier::new(2)));
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            import_items(&db, store, items, NonZeroUsize::new(2).unwrap(), true, &mut summary),
-        ).await.unwrap().unwrap();
+            import_items(
+                Arc::new(db.clone()),
+                store,
+                items,
+                NonZeroUsize::new(2).unwrap(),
+                true,
+                &mut summary,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!((summary.uploaded, summary.duplicates), (2, 2));
         assert_eq!(db.get_pending_tag_jobs(10).await.unwrap().len(), 2);
         assert!(!dir.join("4.png.json").exists());
     }
 
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn busy_upload_preserves_input_and_sidecar_for_retry() -> Result<()> {
+        use fulgorart_core::repository::{ImportCheck, UploadClaim, UploadRequest};
+        use sha2::Digest;
+        let dir = tempfile::tempdir()?;
+        let stage = dir.path().join("stage");
+        std::fs::create_dir(&stage)?;
+        let path = stage.join("1.png");
+        let sidecar = stage.join("1.png.json");
+        image::RgbImage::new(4, 3).save(&path)?;
+        std::fs::write(&sidecar, kwdict(1).to_string())?;
+        let db = Db::connect(&dir.path().join("test.db")).await?;
+        let bytes = std::fs::read(&path)?;
+        let request = UploadRequest {
+            check: ImportCheck {
+                post: metadata::parse(&kwdict(1))?.post,
+                sha256: hex::encode(sha2::Sha256::digest(&bytes)),
+            },
+            filename: "1".into(),
+            width: 4,
+            height: 3,
+            file_size: bytes.len() as i64,
+            content_type: "image/png".into(),
+            source_url: None,
+        };
+        let UploadClaim::Owned(first) = db.claim_upload(request).await? else {
+            panic!()
+        };
+        for busy in [true, false] {
+            let mut summary = Summary::default();
+            let items = items_from_sidecars(&stage, &mut summary)?;
+            let result = import_items(
+                Arc::new(db.clone()),
+                Arc::new(None),
+                items,
+                NonZeroUsize::MIN,
+                true,
+                &mut summary,
+            )
+            .await;
+            assert_eq!(result.is_err(), busy);
+            assert_eq!(path.exists(), busy);
+            assert_eq!(sidecar.exists(), busy);
+            if busy {
+                db.complete_upload(first.lease.clone()).await?;
+            } else {
+                assert_eq!(summary.duplicates, 1);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn lazy_sidecars_survive_until_all_sibling_images_are_stored() -> Result<()> {
         struct Store;
         #[async_trait::async_trait]
         impl MediaStore for Store {
-            async fn upload_with_thumbnail(&self, _: &str, _: crate::import::Media) -> Result<()> {
+            async fn upload_with_thumbnail(
+                &self,
+                _: &fulgorart_core::repository::Upload,
+                _: crate::import::Media,
+            ) -> Result<()> {
                 Ok(())
             }
         }
@@ -349,9 +440,20 @@ mod tests {
 
         let mut summary = Summary::default();
         let items = items_from_sidecars(&stage, &mut summary)?;
-        let result = import_items(&db, Arc::new(Store), items, NonZeroUsize::MIN, true, &mut summary).await;
+        let result = import_items(
+            Arc::new(db.clone()),
+            Arc::new(Store),
+            items,
+            NonZeroUsize::MIN,
+            true,
+            &mut summary,
+        )
+        .await;
         assert!(result.is_err());
-        assert_eq!((summary.uploaded, summary.duplicates, summary.no_metadata), (2, 1, 0));
+        assert_eq!(
+            (summary.uploaded, summary.duplicates, summary.no_metadata),
+            (2, 1, 0)
+        );
         assert!(!stage.join("1.json").exists());
         assert!(!stage.join("2.jpg").exists());
         assert!(stage.join("2.png").exists() && stage.join("2.json").exists());
@@ -375,7 +477,10 @@ mod tests {
         let mut queue = items_from_sidecars(&dir, &mut summary).unwrap();
         assert_eq!(summary.no_metadata, 0, "sidecars are read on demand");
         let items: Vec<_> = std::iter::from_fn(|| queue.next(&mut summary)).collect();
-        let ids: Vec<&str> = items.iter().map(|i| i.entry.post.source_post_id.as_str()).collect();
+        let ids: Vec<&str> = items
+            .iter()
+            .map(|i| i.entry.post.source_post_id.as_str())
+            .collect();
         assert_eq!(ids, ["1", "2"]);
         assert!(items.iter().all(|i| i.sidecar.is_some()));
         assert_eq!((summary.no_metadata, summary.skipped_non_image), (2, 1));

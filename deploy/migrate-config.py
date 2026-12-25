@@ -12,6 +12,7 @@ import tomllib
 FIELDS = {
     "FULGORART_WEB_PORT": "web.port",
     "FULGORART_PORT": "web.port",
+    "FULGORART_DB_BACKEND": "database.backend",
     "FULGORART_DB_PATH": "database.path",
     "FULGORART_R2_BUCKET": "storage.bucket",
     "FULGORART_R2_ENDPOINT": "storage.endpoint",
@@ -23,15 +24,19 @@ FIELDS = {
     "GDL_ABORT_AFTER": "ingest.pixiv.abort_after",
     "FULGORART_X_REDIRECT_URI": "ingest.x.redirect_uri",
     "FULGORART_X_TOKEN_PATH": "ingest.x.token_path",
-    "FULGORART_REMOTE_BATCH_SIZE": "tagger.batch_size",
-    "TAGGER_BATCH_SIZE": "tagger.local_batch_size",
+    "TAGGER_BATCH_SIZE": "tagger.batch_size",
     "WD14_GENERAL_THRESHOLD": "tagger.general_threshold",
     "WD14_CHARACTER_THRESHOLD": "tagger.character_threshold",
     "WD14_MODEL_PATH": "tagger.model_path",
     "WD14_LABELS_PATH": "tagger.labels_path",
-    "FULGORART_GCP_PROJECT_ID": "tagger.cloud_run.project_id",
-    "FULGORART_GCP_REGION": "tagger.cloud_run.region",
-    "FULGORART_CLOUD_RUN_JOB_NAME": "tagger.cloud_run.job_name",
+}
+
+# These settings only applied to the retired scheduler. Originals stay in place.
+RETIRED = {
+    "FULGORART_REMOTE_BATCH_SIZE",
+    "FULGORART_GCP_PROJECT_ID",
+    "FULGORART_GCP_REGION",
+    "FULGORART_CLOUD_RUN_JOB_NAME",
 }
 
 
@@ -43,6 +48,8 @@ def convert(path, settings, secrets):
         if not match:
             sys.exit(f"{path}:{n} expected a single-line assignment")
         name, raw = match.groups()
+        if name in RETIRED:
+            continue
         if name not in FIELDS:
             secrets.append(line)
             continue
@@ -51,9 +58,9 @@ def convert(path, settings, secrets):
             if "$" in raw or "`" in raw:
                 raise ValueError
             value, = shlex.split(raw, comments=True)
-            if key in ("port", "concurrency", "abort_after", "batch_size", "local_batch_size"):
+            if key in ("port", "concurrency", "abort_after", "batch_size"):
                 value = int(value)
-                if value <= 0:
+                if value <= 0 or (key == "batch_size" and value > 100):
                     raise ValueError
             elif key.endswith("_threshold"):
                 value = float(value)

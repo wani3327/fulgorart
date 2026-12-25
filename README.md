@@ -10,10 +10,14 @@ A personal art collection manager that grabs liked images from SNS, stores them 
 | `crates/db` | SQLite access layer and DB config |
 | `crates/storage` | Cloudflare R2 / S3 client and R2 config |
 | `crates/ingestor` | Independent image-grabber app; lib returns liked images as bytes, bin saves them to a directory |
-| `crates/tagger` | Independent WD14 tagger app for local files and URLs |
-| `crates/tagger_s3` | WD14 tagger runner for `r2://` keys (downloads from R2/S3 then tags) |
-| `crates/web` | Axum web UI and REST API |
-| `crates/cli` | Primary orchestration CLI with tool-style subcommands |
+| `crates/tagger` | WD14 inference library |
+| `crates/web` | Axum gallery, browser API and optional worker API |
+| `crates/cli` | Import, queued tagging and standalone predictions |
+
+The web server and local CLI use the same SQLite file. A remote CLI connects to
+the web server over HTTPS for metadata and job claims. It reads files on its
+own machine and transfers media directly to R2 with short-lived signed requests.
+Keep each downloader's archive, cache and staging directory on that machine.
 
 ## Configuration
 
@@ -22,8 +26,8 @@ Keep these files in `config/` next to `compose.yaml`. For native runs, use
 
 | File | Contents | Compose services |
 |---|---|---|
-| [config.toml](deploy/config.example/config.toml) | Web port, SQLite path, R2 location, crawler options, WD14 settings and Cloud Run job | web, cli, gdl |
-| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys and optional native source credentials | web, cli |
+| [config.toml](deploy/config.example/config.toml) | Web port, database backend, R2 location, crawler options and WD14 settings | web, cli, gdl |
+| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys, optional worker token and source credentials | web, cli |
 | [gallery-dl.json](deploy/config.example/gallery-dl.json) | Native gallery-dl settings, refresh token and cookies | gdl only |
 
 Compose mounts each file read-only. Keep the actual files out of Git. The
@@ -45,7 +49,7 @@ chmod 600 config/{config.toml,secrets.env,gallery-dl.json}
 ```
 
 Replace the placeholders in all three files. For the Pixiv pipeline, set
-`ingest.pixiv.bookmarks_url` and the three `tagger.cloud_run` fields. To use
+`ingest.pixiv.bookmarks_url`. To use
 an existing gallery-dl login, copy your native JSON file to
 `config/gallery-dl.json`. The downloader runs as UID 1000 by default. Set
 its Compose `user` to the file owner's UID and GID if different.
@@ -72,6 +76,59 @@ and refuses to overwrite an existing `config/`. Archive old env files outside
 the Compose directory after verification so Compose won't load stale overrides.
 Keep any host-specific Compose interpolation variables in the host environment.
 
+### Upgrade and rollback
+
+1. Stop the old schedulers, importers, taggers and web server. Back up SQLite,
+   verify that the backup restores, and retain matching configuration, downloader
+   archives, staged files and image versions. Keep a copy of new inputs until
+   you have verified the upgrade.
+2. Update callers to group local files, gallery-dl and source adapters under
+   `cli import`. Use `cli tag` for queued work and repeat `--input` for explicit
+   predictions. The old top-level commands and separate tagger binaries are gone.
+3. Start the updated web server with `FULGORART_WORKER_TOKEN` unset. Opening
+   SQLite applies migration 006 automatically. **Keep legacy writers stopped**
+   because they cannot respect leases. Verify local import, tagging and browsing.
+4. Configure worker access below. Test one remote import and a small tagging
+   batch, then enable external timers. Monitor queue status in `/dashboard`,
+   worker memory, failures and expired leases.
+
+To roll back, stop all new writers and timers, disable worker access and
+save a copy of the migrated database. Restore the verified pre-upgrade
+backup alongside the matching application versions and configuration.
+Reconcile downloader archives and replay any later imports from saved inputs.
+Changes since the backup, including manual tags, require separate recovery.
+Leave R2 objects in place until you finish reconciling.
+
+### Remote workers
+
+Keep the web server on SQLite. The worker routes under `/api/v1/worker` are
+disabled until you set a strong random `FULGORART_WORKER_TOKEN` on the server.
+Workers use the same secret as a Bearer token. Browser Basic Auth stays separate.
+
+Expose the service through a private HTTPS proxy on the tailnet. Restrict
+access to trusted devices. Configure the proxy to overwrite `X-Forwarded-Proto`
+with `https`. In the web server's `secrets.env`, set `FULGORART_TRUSTED_PROXY`
+to the immediate peer IP seen by the server. With a loopback-only published
+Compose port this can be the Docker bridge gateway. Verify the address and
+ensure only the proxy can reach the listener through that peer. Recheck after
+network changes. With no trusted proxy configured, direct development requests
+must originate on loopback and omit the forwarded header.
+
+On a worker, use its own `config/config.toml` and put only the required secrets
+in `config/secrets.env`. Import and queue access require the worker token.
+R2 credentials stay on the server for these operations.
+
+```toml
+[database]
+backend = "remote"
+endpoint = "https://gallery.example.ts.net"
+```
+
+The endpoint is the server origin. Environment equivalents are
+`FULGORART_DB_BACKEND` and `FULGORART_DB_ENDPOINT`. SQLite is the default
+when compiled in. A remote-only build defaults to remote and needs an endpoint
+for database operations. The CLI allows HTTP for loopback development.
+
 ### Overrides
 
 CLI flags take priority over the process environment, then `secrets.env`,
@@ -85,37 +142,66 @@ binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
   budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
   limits are left in place for retry. Total process memory also includes the
   thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
-- `tagger.batch_size` controls Cloud Run batches. `tagger.local_batch_size`
-  controls local inference. Both accept `--batch-size` on the respective command.
-- Explicit WD14 thresholds apply to local inference and are passed to the
-  Cloud Run job for each execution. Configure the job's own R2 access and
-  model paths separately.
+- `tagger.batch_size` sets the queue batch size (1–100, default 20). Override it
+  with `TAGGER_BATCH_SIZE` or `--batch-size`. Remove the older `local_batch_size`
+  after copying its value to `batch_size` because it takes precedence during
+  migration. The deprecated `[tagger.cloud_run]` table is ignored with a warning.
+- Configure thresholds, labels and model paths on each machine doing inference.
 - The X adapter uses `FULGORART_X_CLIENT_ID` and optionally
   `FULGORART_X_CLIENT_SECRET` for confidential clients. Match your OAuth
   callback to `ingest.x.redirect_uri`. The token defaults to `x-token.json`
   beside the CLI database.
 
-### Ingest liked posts (`cli ingestor <service>`)
+### Ingest liked posts (`cli import ingestor <service>`)
 
 ```bash
-cli ingestor x login             # once: open the URL, approve, paste the redirected URL back
-cli ingestor x --dry-run         # list what would be imported
-cli ingestor x                   # import new likes (stops at already-imported ones)
-cli ingestor x --max-pages 0 --full   # first full backfill / fill gaps (X bills per post read)
+cli import ingestor x login             # once: open the URL, approve, paste the redirected URL back
+cli import ingestor x --dry-run         # list what would be imported
+cli import ingestor x                   # import new likes (stops at already-imported ones)
+cli import ingestor x --max-pages 0 --full   # first full backfill / fill gaps (X bills per post read)
 ```
 
-In Docker: `docker compose run --rm cli ingestor x login`. Images go to R2 with
-thumbnails and get queued for tagging, like `gallery-dl` imports.
+In Docker, use `docker compose run --rm cli import ingestor x login`.
+Login works without database access. A dry run needs a valid token and an
+existing database. It skips media downloads and credential refreshes.
 
 ## Build and validate
 
-The video import tests use `ffmpeg` and `ffprobe` from FFmpeg on your `PATH`.
+Use `fulgorart-cli` for native builds. The examples use the container shorthand
+`cli`. The default build enables `import,tag,sqlite,remote`. Choose a smaller
+build with `cargo build --release --locked -p fulgorart-cli --no-default-features --features import,sqlite`
+or substitute one of the feature sets below.
+
+| Features | Use |
+|---|---|
+| `import,sqlite` | Local importer |
+| `import,remote` | Remote importer |
+| `tag,sqlite` | Local queue worker |
+| `tag,remote` | Remote queue worker |
+| `import,tag,remote` | Desktop client |
+| `tag` | Standalone predictions only |
+
+The `jibago/fulgorart-cli` image has three variants. Compose uses `:importer`
+with both backends and FFmpeg. Use `:latest` for the full CLI including WD14
+and ONNX Runtime, and `:remote-tagger` for the remote worker with Tailscale.
+Native video tests require `ffmpeg` and `ffprobe` on your `PATH`.
 
 ```bash
-cargo build
-cargo test
-cargo clippy --all-targets --all-features
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked
+python3 -m unittest discover -s deploy
+python3 -m unittest discover -s deploy/gdl
 ```
+
+For the cross-process smoke test, build the full CLI and web binary with
+`cargo build --release --workspace --locked` and run
+`python3 tests/distributed.py target/release`. The test uses temporary SQLite
+and a loopback object store. Set `ORT_DYLIB_PATH` to include deterministic
+inference and `BENCH_IMPORT=1` to measure peak RSS with GNU time and FFmpeg.
+Set `REMOTE_CLI` to the path of a separate `import,tag,remote` build to check
+the remote-only defaults.
 
 ## Run the independent ingestor app
 
@@ -128,18 +214,35 @@ cargo run --bin fulgorart-ingestor -- ./data/ingestor
 
 The binary saves files under `<output-dir>/<source_type>/<source_post_id>/`.
 
-## Run the tagger app
+## Tag images
 
 ```bash
-# local files
-cargo run --bin fulgorart-tagger -- ./image.jpg ./other.png
+cli tag
+cli tag --batch-size 20 --max-batches 5
+FULGORART_CLI_TAG=latest docker compose run --rm cli tag --max-batches 1
 
-# URLs
-cargo run --bin fulgorart-tagger -- https://example.com/a.jpg
-
-# R2 keys
-cargo run --bin fulgorart-tagger-s3 -- r2://images/pixiv/2026/05/20/hash.jpg
+cli tag --input ./image.jpg --input ./other.png
+cli tag --input https://example.com/a.jpg
+cli tag --input r2://images/example/original
 ```
+
+The queue worker claims image batches until the queue is empty or the batch
+limit is reached. An empty queue succeeds without loading WD14. Workers renew
+ten-minute leases every two minutes. Other workers can reclaim expired jobs.
+A successful job stores predictions and the highest-scoring rating atomically
+while preserving manual tags. Failed jobs stay visible for deliberate retry.
+Trashed media and videos are excluded from automatic tagging.
+To bound padding memory, WD14 first downsamples images whose longest edge
+exceeds 2048 pixels. Scores near a threshold may change for those images.
+
+Explicit inputs produce JSON Lines without database access. Queue flags are
+invalid in this mode. For `r2://` inputs, configure the R2 endpoint, bucket
+and access keys on the prediction machine. Native inference needs ONNX Runtime
+(`ORT_DYLIB_PATH`), a WD14 model (`WD14_MODEL_PATH`) and the matching labels
+(`WD14_LABELS_PATH`).
+
+Schedule `cli tag` independently using an external timer. For a scheduled
+container, see [Cloud Run and Tailscale setup](docs/cloud-worker.md).
 
 ## Run the web server
 
@@ -187,23 +290,23 @@ Templates and static assets are read from `crates/web/templates` and
 
 ### Import local images and videos
 
-Pass a file or folder to `cli local`. No metadata files are needed. For a
-native build, use `cargo run --bin fulgorart-cli -- local` with the same arguments.
+Pass a file or folder to `cli import local`. No metadata files are needed. For a
+native build, use `cargo run --bin fulgorart-cli -- import local` with the same arguments.
 
 ```bash
-cli local ./photo.jpg --author "Ada" --title "Morning light"
-cli local ./clip.mp4 --author "Ada" --title "Sketch process"
-cli local ./media
+cli import local ./photo.jpg --author "Ada" --title "Morning light"
+cli import local ./clip.mp4 --author "Ada" --title "Sketch process"
+cli import local ./media
 
 # Import a multi-image post with its original source information
-cli local ./pages \
+cli import local ./pages \
   --source-type pixiv \
   --source-post-id 12345 \
   --source-post-url https://www.pixiv.net/artworks/12345 \
   --author-id 42 --author-name "Ada" --caption "Two sketches"
 
 # With Docker Compose, mount your files read-only
-docker compose run --rm -v "$PWD/media:/media:ro" cli local /media
+docker compose run --rm -v "$PWD/media:/media:ro" cli import local /media
 ```
 
 The CLI scans folders recursively and accepts a mix of images and videos.
@@ -220,8 +323,8 @@ with the remaining files and exits with an error.
   on the browser's support for the original format and codec. Use **Download
   original** for other formats.
 
-Native video imports require `ffmpeg` and `ffprobe` on your `PATH`. The CLI
-Docker image includes both. Image imports work without FFmpeg.
+Native video imports require `ffmpeg` and `ffprobe` on your `PATH`. The full
+and importer CLI images include both. Image imports work without FFmpeg.
 
 All metadata flags are optional and apply to the whole command. By default,
 each distinct file gets its own post under `local`, using its SHA-256 as the
@@ -229,19 +332,6 @@ post ID. Supply `--post-id` to group files into one post and `--post-url` to
 link to the original. An author name doubles as the author ID unless you
 provide `--author-id`. Reusing a source and post ID keeps the existing post's
 metadata.
-
-### Other commands
-
-```bash
-# Process pending tag jobs with local WD14
-cargo run --bin fulgorart-cli -- tagger-tool --batch-size 20
-
-# Import files downloaded by gallery-dl (metadata from --write-metadata sidecars)
-cargo run --bin fulgorart-cli -- gallery-dl --remove-imported ./staging
-
-# Tag pending jobs on the Cloud Run tagger job
-cargo run --bin fulgorart-cli -- remote-tagger --max-batches 1
-```
 
 ### Duplicate images
 
@@ -255,45 +345,42 @@ post. No image bytes are uploaded again for a completed duplicate.
 ## Pixiv bookmarks pipeline (gallery-dl)
 
 ```
-gallery-dl (fulgorart-gdl) ──▶ gdl/staging: x.png + x.png.json ──▶ cli gallery-dl ──▶ R2 + DB ──▶ cli remote-tagger
+gallery-dl → gdl/staging (x.png + x.png.json) → cli import gallery-dl → R2 + SQLite
 ```
 
-`deploy/ingest-pixiv.sh` runs the three steps with the services in
-`deploy/compose.yaml`:
+`deploy/ingest-pixiv.sh` runs two steps with the services in
+`deploy/compose.yaml`, then exits.
 
-1. **download**: the `gdl` service (image `fulgorart-gdl`, `deploy/gdl/`) runs
-   gallery-dl with `--download-archive gdl/state/pixiv.arc -A 20
-   --write-metadata`. Bookmarks come newest first and `-A 20` stops after 20
-   already-downloaded files in a row, so a routine run only looks at the newest
-   few bookmarks. Each file gets a metadata sidecar, `x.png.json`.
-2. **import**: `cli gallery-dl --remove-imported /staging` stores each file via
-   the shared import path (also used by `cli ingestor x`): rejects files that
-   don't decode (e.g. truncated downloads), dedups by sha256, uploads original +
-   thumbnail to R2, queues a tag job. Stored and duplicate files are removed
-   from staging; anything left there needs attention. If an upload fails, the
-   image's DB row is released, so the next run retries it.
-3. **tag**: `cli remote-tagger`.
+1. The `gdl` service runs gallery-dl with the downloader's own archive, metadata
+   sidecars and a default stop after 20 consecutive archived files. Bookmarks
+   arrive newest first.
+2. `cli import gallery-dl --remove-imported /staging` validates downloads,
+   uploads originals and previews, and queues images for tagging. It removes
+   stored files and completed duplicates from staging. Failed, rejected or
+   busy items stay for retry. The import still runs after a download failure.
 
 After an interruption, rerun `./ingest-pixiv.sh`. The importer scans staging
 again even if the download archive skips those files. It processes one image
 at a time by default to limit memory use. For parallel uploads, set
-`concurrency = 2` under `[ingest]` in `config/config.toml` or run `cli gallery-dl --concurrency 2 /staging`.
+`concurrency = 2` under `[ingest]` in `config/config.toml` or run `cli import gallery-dl --concurrency 2 /staging`.
 Local and gallery imports stream file hashing and uploads from disk. Completed
 duplicates skip thumbnail generation. Even with parallel uploads, the CLI
 builds one preview at a time. It reads ordinary PNGs row by row and decodes
 most JPEGs at reduced resolution. Progressive JPEGs and formats that need a
 full image buffer can use more memory.
 
-If the SHA-256 matches an `uploading` row, it
-rewrites the original and thumbnail at the existing keys before queuing the
-job. Keep the staged image and metadata until this succeeds. File locks
-beside SQLite serialize uploads with the same SHA-256 prefix. Upgrade all importers sharing
-that database before relying on the lock.
+A database claim reserves the SHA-256 before upload. When another worker
+owns the claim, keep the input and retry later. Uploads renew every two
+minutes. After a crash, the ten-minute lease expires and a new attempt gets
+fresh object keys. The SQLite view `cleanup_candidates` lists abandoned
+key bases older than 24 hours with no current asset reference. Cleanup
+is manual. Recheck references before removing an original and its thumbnail,
+especially after restoring backups.
 
 The metadata reader only needs `category` and `id`; everything else is optional
 and unknown fields are ignored, so gallery-dl updates don't break imports.
 Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
-`cli gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
+`cli import gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
 
 The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
 Python's built-in `tomllib` inside the image. Host environment variables

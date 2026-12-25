@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
-use fulgorart_db::Db;
+use fulgorart_core::repository::ImportRepository;
 
 use crate::import::files::{is_image, walk, Summary};
 use crate::import::{import_local_file, video, ImportAuthor, ImportPost, MediaStore};
@@ -112,15 +112,21 @@ fn inputs(path: &Path, summary: &mut Summary) -> Result<Vec<PathBuf>> {
 pub async fn run(args: Args) -> Result<()> {
     let mut summary = Summary::default();
     let files = inputs(&args.path, &mut summary)?;
-    let db = crate::connect_db().await?;
-    let r2 = crate::connect_r2().await?;
-    import_files(&args, files, &db, &r2, &mut summary).await
+    let backend = crate::backend::connect(false).await?;
+    import_files(
+        &args,
+        files,
+        backend.repo.as_ref(),
+        &backend.storage,
+        &mut summary,
+    )
+    .await
 }
 
 async fn import_files(
     args: &Args,
     files: Vec<PathBuf>,
-    db: &Db,
+    db: &dyn ImportRepository,
     store: &dyn MediaStore,
     summary: &mut Summary,
 ) -> Result<()> {
@@ -131,12 +137,14 @@ async fn import_files(
     summary.finish()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::import::{Media, Original};
-    use crate::{Cli, Commands};
+    use crate::{Cli, Commands, ImportCommand};
     use clap::Parser;
+    use fulgorart_core::repository::Upload;
+    use fulgorart_db::Db;
     use std::fs;
     use std::sync::Mutex;
 
@@ -145,16 +153,16 @@ mod tests {
 
     #[async_trait::async_trait]
     impl MediaStore for Store {
-        async fn upload_with_thumbnail(&self, _: &str, media: Media) -> Result<()> {
+        async fn upload_with_thumbnail(&self, _: &Upload, media: Media) -> Result<()> {
             self.0.lock().unwrap().push(media);
             Ok(())
         }
     }
 
     async fn import(db: &Db, store: &Store, path: &Path, flags: &[&str]) -> Result<Summary> {
-        let command = ["cli", "local", path.to_str().unwrap()];
+        let command = ["cli", "import", "local", path.to_str().unwrap()];
         let cli = Cli::try_parse_from(command.iter().chain(flags))?;
-        let Commands::Local(args) = cli.command else {
+        let Commands::Import(ImportCommand::Local(args)) = cli.command else {
             panic!()
         };
         let mut summary = Summary::default();
@@ -355,7 +363,7 @@ mod tests {
             ("--author-id", ""),
             ("--source-type", "../x"),
         ] {
-            assert!(Cli::try_parse_from(["cli", "local", "file", flag, value]).is_err());
+            assert!(Cli::try_parse_from(["cli", "import", "local", "file", flag, value]).is_err());
         }
     }
 }

@@ -4,9 +4,9 @@
 #      metadata sidecar per file, stopping after GDL_ABORT_AFTER files in a
 #      row that the archive says are already downloaded (bookmarks come newest
 #      first, so a routine run touches only the newest few)
-#   2. import:   `cli gallery-dl --remove-imported` stores each file (dedup,
+#   2. import:   `cli import gallery-dl --remove-imported` stores each file (dedup,
 #      R2 upload, tag job) and removes it from staging; problem files stay
-#   3. tag:      `cli remote-tagger` tags whatever is queued
+# Schedule `cli tag` independently on a machine with WD14.
 # Run from the compose directory (or anywhere: it cd's next to itself).
 set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
@@ -24,11 +24,8 @@ docker compose run --rm -T gdl pixiv \
   || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
 
 step import
-docker compose run --rm -T cli gallery-dl --remove-imported /staging \
+docker compose run --rm -T cli import gallery-dl --remove-imported /staging \
   || { echo "some files were not imported; they are still in gdl/staging"; status=1; }
-
-step tag
-docker compose run --rm -T cli remote-tagger || status=1
 
 step "done (status $status)"
 exit "$status"

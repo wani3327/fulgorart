@@ -33,6 +33,14 @@ pub struct ImportPost {
     pub caption: Option<String>,
     pub raw_json: Option<String>,
     pub author: Option<ImportAuthor>,
+    /// Source adapters supply this so a partial multi-image post remains retryable.
+    pub position: Option<MediaPosition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaPosition {
+    pub index: u32,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

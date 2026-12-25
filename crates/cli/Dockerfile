@@ -1,41 +1,42 @@
 # syntax=docker/dockerfile:1
 
-# ============================================================
-# 1. Chef
-# ============================================================
 FROM rust:1-bookworm AS chef
-
 RUN cargo install cargo-chef --locked
-
 WORKDIR /app
 
-
-# ============================================================
-# 2. Planner
-# ============================================================
 FROM chef AS planner
-
-# Only copy files needed to determine the dependency graph.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-
 RUN cargo chef prepare --recipe-path recipe.json
 
+FROM chef AS deps
+COPY --from=planner /app/recipe.json recipe.json
 
-# ============================================================
-# 3. Builder
-# ============================================================
-FROM chef AS builder
+FROM deps AS build-full
+ENV FEATURES=import,tag,sqlite,remote
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p fulgorart-cli --no-default-features --features "$FEATURES"
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p fulgorart-cli --no-default-features --features "$FEATURES"
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        pkg-config \
-        curl \
-        unzip \
-    && rm -rf /var/lib/apt/lists/*
+FROM deps AS build-importer
+ENV FEATURES=import,sqlite,remote
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p fulgorart-cli --no-default-features --features "$FEATURES"
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p fulgorart-cli --no-default-features --features "$FEATURES"
 
-# Tagger dependencies
+FROM deps AS build-remote
+ENV FEATURES=tag,remote
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p fulgorart-cli --no-default-features --features "$FEATURES"
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p fulgorart-cli --no-default-features --features "$FEATURES"
+
+# BuildKit skips this stage for the importer.
+FROM debian:bookworm-slim AS assets
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
 # ONNX Runtime native library, taken from the official PyPI wheel: the
 # github.com/microsoft/onnxruntime release downloads are gone (404). Pinned by
 # version and sha256; keep ORT_VERSION in line with the `ort` crate's api-NN.
@@ -54,45 +55,35 @@ RUN curl -fLo wd-swinv2.onnx \
 RUN curl -fLo selected_tags.csv \
     'https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3/resolve/main/selected_tags.csv?download=true'
 
-# First build only dependencies.
-COPY --from=planner /app/recipe.json recipe.json
-
-RUN cargo chef cook --release --locked --recipe-path recipe.json -p fulgorart-cli
-
-# Now copy the actual source.
-COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
-
-# Build the application itself.
-RUN cargo build --release --locked -p fulgorart-cli
-
-
-# ============================================================
-# 4. Runtime
-# ============================================================
 FROM debian:bookworm-slim AS runtime
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/local/bin/fulgorart-cli /usr/local/bin/cli
+ENTRYPOINT ["cli"]
 
-# Tagger dependencies
-COPY --from=builder /app/lib /app/lib
-COPY --from=builder /app/wd-swinv2.onnx /app/wd-swinv2.onnx
-COPY --from=builder /app/selected_tags.csv /app/selected_tags.csv
+FROM runtime AS importer
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build-importer /app/target/release/fulgorart-cli /usr/local/bin/
 
-# Binary
-COPY --from=builder \
-    /app/target/release/fulgorart-cli \
-    /usr/local/bin/fulgorart-cli
-
-
+FROM runtime AS inference
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=assets /app/ /app/
 ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so \
     WD14_MODEL_PATH=/app/wd-swinv2.onnx \
     WD14_LABELS_PATH=/app/selected_tags.csv
 
-RUN ln -s /usr/local/bin/fulgorart-cli /usr/local/bin/cli
+FROM tailscale/tailscale:stable AS tailscale
+FROM inference AS remote-tagger
+COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
+COPY --from=build-remote /app/target/release/fulgorart-cli /usr/local/bin/
+COPY --chmod=755 deploy/tailscale-entrypoint.sh /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/tailscale-entrypoint.sh"]
+CMD ["tag"]
+
+FROM inference AS full
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build-full /app/target/release/fulgorart-cli /usr/local/bin/

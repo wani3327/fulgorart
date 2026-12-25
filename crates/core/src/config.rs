@@ -25,6 +25,8 @@ struct Web {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Database {
+    backend: Option<String>,
+    endpoint: Option<String>,
     path: Option<String>,
 }
 
@@ -68,15 +70,7 @@ struct Tagger {
     character_threshold: Option<f32>,
     model_path: Option<String>,
     labels_path: Option<String>,
-    cloud_run: CloudRun,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct CloudRun {
-    project_id: Option<String>,
-    region: Option<String>,
-    job_name: Option<String>,
+    cloud_run: Option<serde::de::IgnoredAny>,
 }
 
 // Keep existing environment-based consumers and standalone tools compatible.
@@ -142,6 +136,14 @@ pub fn load() -> Result<()> {
     if env::var_os("FULGORART_PORT").is_none() {
         default_var("FULGORART_WEB_PORT", s.web.port)?;
     }
+    if let Some(backend) = &s.database.backend {
+        ensure!(
+            matches!(backend.as_str(), "sqlite" | "remote"),
+            "Invalid database backend"
+        );
+    }
+    default_var("FULGORART_DB_BACKEND", s.database.backend)?;
+    default_var("FULGORART_DB_ENDPOINT", s.database.endpoint)?;
     default_var("FULGORART_DB_PATH", s.database.path)?;
     default_var("FULGORART_R2_BUCKET", s.storage.bucket)?;
     default_var("FULGORART_R2_ENDPOINT", s.storage.endpoint)?;
@@ -151,13 +153,27 @@ pub fn load() -> Result<()> {
     default_var("PIXIV_USER_ID", s.ingest.pixiv.user_id)?;
     default_var("FULGORART_X_REDIRECT_URI", s.ingest.x.redirect_uri)?;
     default_var("FULGORART_X_TOKEN_PATH", s.ingest.x.token_path)?;
-    default_var("FULGORART_REMOTE_BATCH_SIZE", t.batch_size)?;
-    default_var("TAGGER_BATCH_SIZE", t.local_batch_size)?;
+    if t.cloud_run.is_some() {
+        eprintln!(
+            "warning: [tagger.cloud_run] is deprecated and ignored. Schedule cli tag externally."
+        );
+    }
+    default_var("TAGGER_BATCH_SIZE", t.local_batch_size.or(t.batch_size))?;
     default_var("WD14_GENERAL_THRESHOLD", t.general_threshold)?;
     default_var("WD14_CHARACTER_THRESHOLD", t.character_threshold)?;
     default_var("WD14_MODEL_PATH", t.model_path)?;
-    default_var("WD14_LABELS_PATH", t.labels_path)?;
-    default_var("FULGORART_GCP_PROJECT_ID", t.cloud_run.project_id)?;
-    default_var("FULGORART_GCP_REGION", t.cloud_run.region)?;
-    default_var("FULGORART_CLOUD_RUN_JOB_NAME", t.cloud_run.job_name)
+    default_var("WD14_LABELS_PATH", t.labels_path)
+}
+
+/// Also locates the default X token file without opening SQLite.
+pub fn database_path() -> PathBuf {
+    if let Ok(s) = std::env::var("FULGORART_DB_PATH") {
+        PathBuf::from(s)
+    } else if let Ok(s) = std::env::var("XDG_DATA_HOME") {
+        PathBuf::from(s).join("fulgorart.db")
+    } else if let Ok(s) = std::env::var("HOME") {
+        PathBuf::from(s).join(".local/share/fulgorart.db")
+    } else {
+        PathBuf::from("./fulgorart.db")
+    }
 }

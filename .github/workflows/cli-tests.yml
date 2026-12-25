@@ -1,0 +1,71 @@
+name: CLI checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
+      - name: Test distributed workers with the container's ONNX Runtime
+        run: |
+          docker_arg() { sed -n "s/^ARG $1=//p" crates/cli/Dockerfile; }
+          wheel="$RUNNER_TEMP/ort.whl"
+          runtime="libonnxruntime.so.$(docker_arg ORT_VERSION)"
+          curl -fsSL --retry 3 "$(docker_arg ORT_WHEEL_URL)" -o "$wheel"
+          echo "$(docker_arg ORT_WHEEL_SHA256)  $wheel" | sha256sum -c -
+          unzip -j "$wheel" "onnxruntime/capi/$runtime" -d "$RUNNER_TEMP"
+          ORT_DYLIB_PATH="$RUNNER_TEMP/$runtime" python3 tests/distributed.py target/debug
+      - run: python3 -m unittest discover -s deploy
+      - run: python3 -m unittest discover -s deploy/gdl
+      - name: Reject unsupported feature selections
+        run: |
+          for features in "" sqlite remote import; do
+            if cargo check -p fulgorart-cli --locked --no-default-features --features "$features" > invalid.log 2>&1; then
+              echo "Unexpected success for features '$features'"
+              exit 1
+            fi
+            if [[ "$features" == import ]]; then
+              grep -F "The import feature requires a repository backend" invalid.log
+            else
+              grep -F "Enable at least one CLI feature" invalid.log
+            fi
+          done
+
+  features:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["import,sqlite", "import,remote", "import,sqlite,remote", "tag,sqlite", "tag,remote", "tag", "import,tag,remote"]
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: contains(matrix.features, 'import')
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Verify dependency boundaries and run isolated tests
+        run: |
+          args=(-p fulgorart-cli --locked --no-default-features --features "$FEATURES")
+          cargo tree "${args[@]}" --edges normal --prefix none > deps.txt
+          exclude() {
+            if grep -E "^($1) " deps.txt; then
+              echo "Unexpected dependency for $FEATURES"
+              exit 1
+            fi
+          }
+          if [[ "$FEATURES" != *sqlite* ]]; then exclude 'sqlx|libsqlite3-sys|fulgorart-db'; fi
+          if [[ "$FEATURES" != *import* ]]; then exclude 'webp|libwebp-sys|jpeg-decoder|fulgorart-ingestor'; fi
+          if [[ "$FEATURES" != *tag* ]]; then exclude 'ort|ort-sys|fulgorart-tagger'; fi
+          cargo test "${args[@]}"
