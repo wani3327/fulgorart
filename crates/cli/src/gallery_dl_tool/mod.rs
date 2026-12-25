@@ -360,6 +360,60 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    async fn repeated_cover_uses_its_later_position() -> Result<()> {
+        struct Store;
+
+        #[async_trait::async_trait]
+        impl MediaStore for Store {
+            async fn upload_with_thumbnail(
+                &self,
+                _: &fulgorart_core::repository::Upload,
+                _: crate::import::Media,
+            ) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let stage = dir.path().join("stage");
+        std::fs::create_dir(&stage)?;
+        for (index, width) in [(0, 4), (1, 5), (2, 4), (3, 6)] {
+            image::RgbImage::new(width, 3).save(stage.join(format!("1_{index}.png")))?;
+            std::fs::write(
+                stage.join(format!("1_{index}.png.json")),
+                json!({"category": "fanbox", "id": 1, "num": index}).to_string(),
+            )?;
+        }
+        let mut summary = Summary::default();
+        let items = items_from_sidecars(&stage, &mut summary)?;
+        let db = Db::connect(&dir.path().join("test.db")).await?;
+        import_items(
+            Arc::new(db.clone()),
+            Arc::new(Store),
+            items,
+            NonZeroUsize::MIN,
+            true,
+            &mut summary,
+        )
+        .await?;
+        assert_eq!((summary.uploaded, summary.duplicates), (3, 1));
+        let filter = fulgorart_db::GalleryFilter::default();
+        let cover = db.gallery_groups(&filter, 10, 0).await?.remove(0);
+        let post = db.gallery_post(&filter, cover.asset.post_id.unwrap()).await?;
+        assert_eq!(
+            post.iter().map(|row| row.asset.width).collect::<Vec<_>>(),
+            [Some(5), Some(4), Some(6)]
+        );
+        assert_eq!(cover.asset.id, post[0].asset.id);
+        assert_eq!(
+            db.gallery_neighbors(&filter, post[1].asset.id).await?,
+            Some((Some(post[0].asset.id), Some(post[2].asset.id)))
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
     async fn busy_upload_preserves_input_and_sidecar_for_retry() -> Result<()> {
         use fulgorart_core::repository::{ImportCheck, UploadClaim, UploadRequest};
         use sha2::Digest;

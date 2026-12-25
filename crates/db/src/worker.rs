@@ -14,7 +14,10 @@ fn random_id() -> Result<String> {
 
 fn validate(check: &ImportCheck) -> Result<()> {
     if let Some(position) = &check.post.position {
-        ensure!(position.index < position.count, WorkerError::Invalid);
+        ensure!(
+            position.count.is_none_or(|count| position.index < count),
+            WorkerError::Invalid
+        );
     }
     let source = check.post.source_type.trim();
     ensure!(
@@ -159,7 +162,8 @@ async fn link_media(
         sqlx::query(
             "INSERT INTO post_media(post_id, position, expected_count, image_id) VALUES (?, ?, ?, ?)
              ON CONFLICT(post_id, position) DO UPDATE SET
-               expected_count = excluded.expected_count, image_id = excluded.image_id",
+               expected_count = COALESCE(excluded.expected_count, post_media.expected_count),
+               image_id = excluded.image_id",
         )
         .bind(post)
         .bind(position.index)
@@ -188,7 +192,8 @@ impl ImportRepository for Db {
         let known = if tracks_media {
             format!(
                 "COALESCE((
-                    SELECT COUNT(*) = MAX(m.expected_count) AND COUNT(a.upload_expires_at) = 0
+                    SELECT MAX(m.expected_count) IS NOT NULL
+                        AND COUNT(*) = MAX(m.expected_count) AND COUNT(a.upload_expires_at) = 0
                     FROM post_media m JOIN image_asset a ON a.id=m.image_id
                     WHERE m.post_id=p.id GROUP BY m.post_id
                 ), ({legacy}))"

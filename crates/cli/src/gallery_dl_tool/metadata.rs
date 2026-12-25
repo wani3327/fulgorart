@@ -7,6 +7,7 @@
 //! get a best-effort generic mapping.
 
 use anyhow::{bail, Result};
+use fulgorart_core::repository::MediaPosition;
 use serde_json::{Map, Value};
 
 use crate::import::{ImportAuthor, ImportPost};
@@ -47,6 +48,7 @@ pub(super) fn parse(kwdict: &Value) -> Result<Entry> {
 
     let author = author(&category, kw);
     let source_post_url = post_url(&category, &id, kw);
+    let position = media_position(&category, kw);
     let raw: Map<String, Value> = RAW_KEYS
         .iter()
         .filter_map(|k| kw.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -64,10 +66,26 @@ pub(super) fn parse(kwdict: &Value) -> Result<Entry> {
                 .find_map(|k| string(kw, k)),
             raw_json: (!raw.is_empty()).then(|| Value::Object(raw).to_string()),
             author,
-            position: None,
+            position,
         },
         source_url: string(kw, "url"),
     })
+}
+
+fn media_position(category: &str, kw: &Map<String, Value>) -> Option<MediaPosition> {
+    let number = |key| u32::try_from(kw.get(key)?.as_u64()?).ok();
+    let index = number("num")?;
+    match category {
+        "fanbox" => Some(MediaPosition { index, count: None }),
+        "pixiv" => {
+            let count = number("count").or_else(|| number("page_count"))?;
+            (index < count).then_some(MediaPosition {
+                index,
+                count: Some(count),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A string or number field as a non-empty string.

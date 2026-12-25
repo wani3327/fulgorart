@@ -79,6 +79,11 @@ const RATING: &str = "COALESCE((
      WHERE t.category = 'rating' AND it.image_id = a.id
 ), -1)";
 
+// Several source positions can refer to one asset. Keep them for completion
+// checks and display the asset once, at its last position in this post.
+pub(crate) const POST_POSITION: &str = "(SELECT MAX(m.position) FROM post_media m
+    WHERE m.post_id = a.post_id AND m.image_id = a.id)";
+
 fn restrict_ratings(sql: &mut QueryBuilder<Sqlite>, max: Option<i64>) {
     if let Some(max) = max {
         sql.push(" AND rating_rank BETWEEN 0 AND ").push_bind(max);
@@ -126,8 +131,9 @@ impl GalleryFilter {
             _ if self.trash => "a.deleted_at",
             _ => "a.created_at",
         });
+        sql.push(" AS sort_value, ").push(POST_POSITION);
         sql.push(
-            " AS sort_value FROM image_asset a
+            " AS post_position FROM image_asset a
             LEFT JOIN post p ON p.id = a.post_id WHERE a.upload_expires_at IS NULL AND a.deleted_at IS ",
         );
         sql.push(if self.trash { "NOT NULL" } else { "NULL" });
@@ -204,7 +210,8 @@ impl GalleryFilter {
         sql.push(
             ", grouped AS (
             SELECT *, COUNT(*) OVER g AS group_size, MAX(id) OVER g AS last_id,
-                ROW_NUMBER() OVER (PARTITION BY grp ORDER BY rating_rank DESC, id) AS cover, ",
+                ROW_NUMBER() OVER (PARTITION BY grp
+                    ORDER BY rating_rank DESC, post_position ASC NULLS LAST, id) AS cover, ",
         );
         match self.sort.as_str() {
             "oldest" => sql.push("MIN(sort_value) OVER g"),
@@ -223,9 +230,9 @@ impl GalleryFilter {
 
     fn order(&self) -> &'static str {
         if self.sort == "oldest" {
-            "ordering ASC, last_id ASC, id ASC"
+            "ordering ASC, last_id ASC, post_position ASC NULLS LAST, id ASC"
         } else {
-            "ordering DESC, last_id DESC, id ASC"
+            "ordering DESC, last_id DESC, post_position ASC NULLS LAST, id ASC"
         }
     }
 }
@@ -269,7 +276,8 @@ impl Db {
         post: i64,
     ) -> Result<Vec<ImageGroupRow>> {
         let mut sql = filter.matches(Some(post));
-        sql.push(" SELECT a.*, 1 AS group_size, m.rating_rank FROM matches m JOIN image_asset a USING(id) ORDER BY a.id");
+        sql.push(" SELECT a.*, 1 AS group_size, m.rating_rank FROM matches m JOIN image_asset a USING(id)
+                   ORDER BY m.post_position ASC NULLS LAST, a.id");
         Ok(sql.build_query_as().fetch_all(&self.pool).await?)
     }
 

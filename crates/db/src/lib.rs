@@ -584,8 +584,9 @@ impl Db {
         exclude_tags: &[String],
     ) -> Result<Vec<ImageAssetRow>> {
         let sql = format!(
-            "SELECT * FROM ({}) f WHERE f.post_id = ? ORDER BY f.id",
-            tag_filter_sql(include_tags, exclude_tags)
+            "SELECT a.* FROM ({}) a WHERE a.post_id = ? ORDER BY {} ASC NULLS LAST, a.id",
+            tag_filter_sql(include_tags, exclude_tags),
+            library::POST_POSITION
         );
         let q = bind_tag_filter(
             sqlx::query_as::<_, ImageAssetRow>(&sql),

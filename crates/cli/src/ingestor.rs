@@ -263,7 +263,7 @@ async fn import_image(
         posted_at: post.posted_at.clone(),
         position: Some(MediaPosition {
             index: index.try_into()?,
-            count: post.image_urls.len().try_into()?,
+            count: Some(post.image_urls.len().try_into()?),
         }),
         title: None,
         caption: post.caption.clone(),

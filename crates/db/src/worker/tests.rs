@@ -239,7 +239,7 @@ async fn partial_source_retries_until_all_positions_are_complete() -> Result<()>
     };
     let at = |index| {
         let mut req = request(index + 1);
-        req.check.post.position = Some(MediaPosition { index, count: 4 });
+        req.check.post.position = Some(MediaPosition { index, count: Some(4) });
         req
     };
     assert!(a.claim_upload(at(4)).await.is_err());
@@ -318,7 +318,7 @@ async fn empty_post_is_unknown_and_corrected_media_supersedes_failed_attempt() -
     assert!(!b.lookup_source_post(lookup.clone()).await?);
     let at_zero = |n| {
         let mut req = request(n);
-        req.check.post.position = Some(MediaPosition { index: 0, count: 1 });
+        req.check.post.position = Some(MediaPosition { index: 0, count: Some(1) });
         req
     };
     let bad = owned(a.claim_upload(at_zero(1)).await?);
