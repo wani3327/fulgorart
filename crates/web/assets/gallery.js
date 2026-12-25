@@ -52,11 +52,11 @@
     return w > 0 && h > 0 ? h / w : 1;
   }
 
-  function distribute(cards, heights) {
+  function distribute(cards, heights, gap = CARD_GAP) {
     const fragments = [document.createDocumentFragment(), document.createDocumentFragment()];
     for (const card of cards) {
       const column = heights[0] <= heights[1] ? 0 : 1;
-      heights[column] += cardRatio(card) + CARD_GAP;
+      heights[column] += cardRatio(card) + gap;
       fragments[column].appendChild(card);
     }
     return fragments;
@@ -85,24 +85,33 @@
       container.innerHTML = await response.text();
       const cards = Array.from(container.children);
       if (cards.length === 0) return;
-      const column = card.parentElement === leftColumn ? 0 : 1;
-      const opposite = column === 0 ? rightColumn : leftColumn;
-      // Insert alongside the cover, leaving earlier cards in place.
-      const top = card.offsetTop;
+      const columns = [leftColumn, rightColumn];
+      const coverColumn = columns.indexOf(card.parentElement);
+      const opposite = columns[1 - coverColumn];
+      const coverTop = card.getBoundingClientRect().top;
       let anchor = opposite.firstElementChild;
-      while (anchor && anchor.offsetTop < top) {
+      while (anchor && anchor.getBoundingClientRect().top < coverTop) {
         anchor = anchor.nextElementSibling;
       }
 
-      // Balance the post independently, starting on the cover side.
+      // Start at the actual insertion points so the next image always goes
+      // into the column where it will appear first visually.
+      const width = card.getBoundingClientRect().width;
+      const gap = parseFloat(getComputedStyle(opposite).rowGap);
+      const otherTop = anchor ? anchor.getBoundingClientRect().top :
+        opposite.getBoundingClientRect().bottom + (opposite.lastElementChild ? gap : 0);
       const heights = [0, 0];
-      const [sameSide, otherSide] = distribute(cards, heights);
-      columnHeights[column] -= cardRatio(card) + CARD_GAP;
-      columnHeights[column] += heights[0];
-      columnHeights[1 - column] += heights[1];
+      heights[1 - coverColumn] = (otherTop - coverTop) / width;
+      const start = heights.slice();
+      const fragments = distribute(cards, heights, gap / width);
+
+      columnHeights[coverColumn] -= cardRatio(card) + CARD_GAP;
+      for (let i = 0; i < columns.length; i++) {
+        columnHeights[i] += heights[i] - start[i];
+      }
       expanded.add(card.dataset.postId);
-      card.replaceWith(sameSide);
-      opposite.insertBefore(otherSide, anchor);
+      card.replaceWith(fragments[coverColumn]);
+      opposite.insertBefore(fragments[1 - coverColumn], anchor);
       cardCount += cards.length - 1;
       count.textContent = String(cardCount);
     } catch {
