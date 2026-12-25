@@ -73,6 +73,14 @@ impl GalleryQuery {
         self.blur = cookie(headers, "fa-blur") == "1";
     }
 
+    pub fn post_filter(&self) -> GalleryFilter {
+        GalleryFilter {
+            trash: self.filter.trash,
+            max_rating: self.filter.max_rating,
+            ..Default::default()
+        }
+    }
+
     pub fn suffix(&self) -> Result<String, StatusCode> {
         let encoded = serde_urlencoded::to_string(self).map_err(internal)?;
         let params = encoded
@@ -241,7 +249,7 @@ pub(crate) async fn get_post_cards(
     query.prepare(&headers);
     let groups = state
         .db
-        .gallery_post(&query.filter, post_id)
+        .gallery_post(&query.post_filter(), post_id)
         .await
         .map_err(internal)?;
     card_html(&state, &groups, &query, 0).await.map(Html)

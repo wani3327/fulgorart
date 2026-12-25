@@ -71,7 +71,7 @@ pub async fn image(
     if let Some(post) = asset.post_id {
         let images = state
             .db
-            .gallery_post(filter, post)
+            .gallery_post(&query.post_filter(), post)
             .await
             .map_err(internal)?;
         if images.len() > 1 {
