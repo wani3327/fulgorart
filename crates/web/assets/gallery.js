@@ -86,23 +86,18 @@
       const cards = Array.from(container.children);
       if (cards.length === 0) return;
       const column = card.parentElement === leftColumn ? 0 : 1;
-      const opposite = column === 0 ? rightColumn : leftColumn;
-      // Insert alongside the cover, leaving earlier cards in place.
-      const top = card.offsetTop;
-      let anchor = opposite.firstElementChild;
-      while (anchor && anchor.offsetTop < top) {
-        anchor = anchor.nextElementSibling;
-      }
-
-      // Balance the post independently, starting on the cover side.
-      const heights = [0, 0];
-      const [sameSide, otherSide] = distribute(cards, heights);
-      columnHeights[column] -= cardRatio(card) + CARD_GAP;
-      columnHeights[column] += heights[0];
-      columnHeights[1 - column] += heights[1];
+      // Keep the expanded post together in row order. Independent masonry
+      // columns can put a later image above the first when their tops differ.
+      const group = document.createElement('div');
+      group.className = 'expanded-post';
+      group.append(...cards);
+      const coverHeight = card.getBoundingClientRect().height;
       expanded.add(card.dataset.postId);
-      card.replaceWith(sameSide);
-      opposite.insertBefore(otherSide, anchor);
+      card.replaceWith(group);
+      const columnWidth = group.getBoundingClientRect().width;
+      if (columnWidth > 0) {
+        columnHeights[column] += (group.getBoundingClientRect().height - coverHeight) / columnWidth;
+      }
       cardCount += cards.length - 1;
       count.textContent = String(cardCount);
     } catch {

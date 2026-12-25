@@ -308,6 +308,12 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
 /* Gallery. Keep the two measured columns and their image aspect ratios. */
 .masonry-gallery, .masonry-column { display: flex; gap: var(--gap); }
 .masonry-gallery { align-items: flex-start; }
+.expanded-post {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--gap);
+}
 .masonry-column { flex: 1; min-width: 0; flex-direction: column; }
 .card-stream { display: none; }
 .gallery-sentinel { height: 1px; }
