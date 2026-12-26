@@ -2,6 +2,7 @@ mod worker;
 pub type SqliteRepository = Db;
 mod dashboard;
 mod library;
+mod trash;
 pub use dashboard::SourceStats;
 pub use library::*;
 

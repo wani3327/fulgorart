@@ -392,14 +392,16 @@ mod tests {
             Arc::new(Store),
             items,
             NonZeroUsize::MIN,
-            true,
+            false,
             &mut summary,
         )
         .await?;
         assert_eq!((summary.uploaded, summary.duplicates), (3, 1));
         let filter = fulgorart_db::GalleryFilter::default();
         let cover = db.gallery_groups(&filter, 10, 0).await?.remove(0);
-        let post = db.gallery_post(&filter, cover.asset.post_id.unwrap()).await?;
+        let post = db
+            .gallery_post(&filter, cover.asset.post_id.unwrap())
+            .await?;
         assert_eq!(
             post.iter().map(|row| row.asset.width).collect::<Vec<_>>(),
             [Some(5), Some(4), Some(6)]
@@ -409,6 +411,24 @@ mod tests {
             db.gallery_neighbors(&filter, post[1].asset.id).await?,
             Some((Some(post[0].asset.id), Some(post[2].asset.id)))
         );
+
+        // Replaying the sidecars must skip both positions of a purged asset,
+        // even when the extractor did not provide an expected media count.
+        let repeated = post[1].asset.id;
+        db.set_trashed(repeated, true).await?;
+        assert!(db.empty_trash(&[repeated]).await?);
+        let mut retry = Summary::default();
+        let items = items_from_sidecars(&stage, &mut retry)?;
+        import_items(
+            Arc::new(db),
+            Arc::new(Store),
+            items,
+            NonZeroUsize::MIN,
+            false,
+            &mut retry,
+        )
+        .await?;
+        assert_eq!((retry.uploaded, retry.duplicates), (0, 4));
         Ok(())
     }
 

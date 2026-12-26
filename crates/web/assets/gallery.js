@@ -300,3 +300,45 @@
   });
   input.addEventListener('blur', () => setTimeout(hide, 100));
 })();
+
+(() => {
+  const empty = document.getElementById('empty-trash');
+  const retry = document.getElementById('retry-cleanup');
+  const feedback = document.getElementById('trash-feedback');
+  async function remove(button, ids) {
+    const label = button.textContent;
+    if (empty) empty.disabled = true;
+    if (retry) retry.disabled = true;
+    feedback.hidden = true;
+    button.textContent = 'Deleting files…';
+    try {
+      const response = await fetch('/api/trash', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: ids
+      });
+      if (response.status === 409) {
+        feedback.textContent = 'Trash has changed. Reload the page to review it before deleting.';
+      } else if (response.ok || response.status === 502) {
+        // The refreshed page shows any durable cleanup work still pending.
+        location.replace('/?trash=1');
+        return;
+      } else {
+        throw new Error();
+      }
+    } catch {
+      feedback.textContent = 'Could not confirm deletion. Reload the page to check Trash and retry any pending cleanup.';
+    }
+    feedback.hidden = false;
+    button.textContent = label;
+    if (empty) empty.disabled = false;
+    if (retry) retry.disabled = false;
+  }
+  if (empty) empty.onclick = () => {
+    const ids = empty.dataset.ids;
+    const count = JSON.parse(ids).length;
+    const items = count === 1 ? '1 item' : 'all ' + count + ' items';
+    if (confirm('Permanently delete ' + items + ' in Trash, including anything hidden by filters? This cannot be undone.')) {
+      remove(empty, ids);
+    }
+  };
+  if (retry) retry.onclick = () => remove(retry, '[]');
+})();

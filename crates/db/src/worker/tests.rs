@@ -239,7 +239,10 @@ async fn partial_source_retries_until_all_positions_are_complete() -> Result<()>
     };
     let at = |index| {
         let mut req = request(index + 1);
-        req.check.post.position = Some(MediaPosition { index, count: Some(4) });
+        req.check.post.position = Some(MediaPosition {
+            index,
+            count: Some(4),
+        });
         req
     };
     assert!(a.claim_upload(at(4)).await.is_err());
@@ -318,7 +321,10 @@ async fn empty_post_is_unknown_and_corrected_media_supersedes_failed_attempt() -
     assert!(!b.lookup_source_post(lookup.clone()).await?);
     let at_zero = |n| {
         let mut req = request(n);
-        req.check.post.position = Some(MediaPosition { index: 0, count: Some(1) });
+        req.check.post.position = Some(MediaPosition {
+            index: 0,
+            count: Some(1),
+        });
         req
     };
     let bad = owned(a.claim_upload(at_zero(1)).await?);
@@ -327,5 +333,116 @@ async fn empty_post_is_unknown_and_corrected_media_supersedes_failed_attempt() -
     let good = owned(a.claim_upload(at_zero(2)).await?);
     a.complete_upload(good.lease).await?;
     assert!(b.lookup_source_post(lookup).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_trash_keeps_source_positions_without_blocking_the_same_bytes_elsewhere() -> Result<()>
+{
+    let (_dir, db, reader) = connections().await?;
+    let lookup = |source: &str| SourceLookup {
+        source_type: source.into(),
+        source_post_id: "a".into(),
+    };
+    let page = |index| {
+        let mut req = request(index + 1);
+        req.check.post.position = Some(MediaPosition {
+            index,
+            count: Some(2),
+        });
+        req
+    };
+    let first = owned(db.claim_upload(page(0)).await?);
+    let id = first.lease.id;
+    db.complete_upload(first.lease).await?;
+    let tag = db.insert_tag("cat", None).await?;
+    db.add_manual_tag(id, tag.id).await?;
+
+    // A higher-priority duplicate maps the same asset to a second post.
+    let mut other = page(0);
+    other.check.post.source_type = "pixiv".into();
+    other.check.post.position.as_mut().unwrap().count = Some(1);
+    assert_eq!(db.check_completed_import(other.check).await?, Some(true));
+    assert!(db.set_trashed(id, true).await?);
+    assert!(db.empty_trash(&[id]).await?);
+    assert!(reader.image_metadata(id, true).await?.is_none());
+    assert!(reader.image_tag_details(id).await?.is_empty());
+    assert!(reader.get_pending_tag_jobs(10).await?.is_empty());
+    assert_eq!(reader.pending_trash_deletes().await?, [first.key]);
+    assert!(reader.lookup_source_post(lookup("pixiv")).await?);
+    assert!(!reader.lookup_source_post(lookup("x")).await?);
+    assert!(reader
+        .get_post_by_source("x", "a")
+        .await?
+        .unwrap()
+        .author_id
+        .is_some());
+
+    let mut changed = page(0);
+    changed.check.sha256 = request(3).check.sha256;
+    assert_eq!(
+        reader.check_completed_import(changed.check.clone()).await?,
+        Some(false)
+    );
+    assert!(matches!(
+        db.claim_upload(changed).await?,
+        UploadClaim::Duplicate { promoted: false }
+    ));
+    let second = owned(db.claim_upload(page(1)).await?);
+    db.complete_upload(second.lease).await?;
+    assert!(reader.lookup_source_post(lookup("x")).await?);
+
+    let mut unrelated = page(0);
+    unrelated.check.post.source_post_id = "another".into();
+    let fresh = owned(db.claim_upload(unrelated).await?);
+    assert_ne!(fresh.lease.id, id);
+    db.complete_upload(fresh.lease).await?;
+    assert_eq!(
+        reader.check_completed_import(page(0).check).await?,
+        Some(false)
+    );
+    assert!(reader.lookup_source_post(lookup("x")).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn purge_rechecks_confirmation_and_protects_shared_legacy_keys() -> Result<()> {
+    let (_dir, db, other) = connections().await?;
+    let upload = owned(db.claim_upload(request(1)).await?);
+    let first = upload.lease.id;
+    db.complete_upload(upload.lease).await?;
+    let second = db
+        .insert_image_asset(
+            None,
+            "legacy",
+            &format!("r2://{}", upload.key),
+            None,
+            None,
+            None,
+            "image/jpeg",
+            None,
+        )
+        .await?
+        .id;
+    db.set_trashed(first, true).await?;
+    let confirmed = db.trash_ids().await?;
+    other.set_trashed(first, false).await?;
+    other.set_trashed(second, true).await?;
+    assert!(!db.empty_trash(&confirmed).await?);
+    assert_eq!(db.trash_ids().await?, [second]);
+    assert!(db.empty_trash(&[second]).await?);
+    assert!(db.pending_trash_deletes().await?.is_empty());
+    assert!(db.get_image_asset_by_id(first).await?.is_some());
+    db.set_trashed(first, true).await?;
+    assert!(db.empty_trash(&[first]).await?);
+    assert_eq!(db.pending_trash_deletes().await?, [upload.key]);
+    assert!(
+        other
+            .lookup_source_post(SourceLookup {
+                source_type: "x".into(),
+                source_post_id: "a".into()
+            })
+            .await?
+    );
     Ok(())
 }

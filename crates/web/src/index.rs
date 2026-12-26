@@ -211,10 +211,18 @@ pub(crate) async fn get_index(
     let cards_html = card_html(&state, &groups, &query, EAGER_IMAGE_COUNT).await?;
     let sources = state.db.gallery_sources().await.map_err(internal)?;
     let artist = crate::artist::get(&state.db, query.filter.author.parse().ok()).await?;
+    let (trash_ids, pending) = if query.filter.trash {
+        (
+            state.db.trash_ids().await.map_err(internal)?,
+            state.db.pending_trash_count().await.map_err(internal)?,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
     render_template(
         "index.html",
         context! {
-            count => groups.len(), cards_html, has_more, per_page => INDEX_PAGE_SIZE,
+            count => groups.len(), cards_html, has_more, trash_ids, pending, per_page => INDEX_PAGE_SIZE,
             q => query.q, f => query.filter, suffix => query.suffix()?, sources, artist,
             limit => cookie(&headers,"fa-limit"), blur => query.blur, trash => query.filter.trash,
         },

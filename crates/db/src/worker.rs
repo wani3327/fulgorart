@@ -38,7 +38,7 @@ fn validate(check: &ImportCheck) -> Result<()> {
 impl Db {
     // SQLx 0.7 begins deferred transactions. This zero-row write obtains the
     // reserved lock up front and uses SQLite's bounded busy handler.
-    async fn writer(&self) -> Result<Transaction<'_, Sqlite>> {
+    pub(crate) async fn writer(&self) -> Result<Transaction<'_, Sqlite>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("UPDATE image_asset SET id=id WHERE 0")
             .execute(&mut *tx)
@@ -175,18 +175,43 @@ async fn link_media(
     Ok(())
 }
 
+// An incomplete post may be retried after some of its pages were purged.
+// Check the source position before linking a duplicate or claiming new bytes.
+async fn purged_position(conn: &mut SqliteConnection, post: &ImportPost) -> Result<bool> {
+    let Some(position) = &post.position else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM post p JOIN post_media m ON m.post_id=p.id
+         WHERE p.source_type=? AND p.source_post_id=? AND m.position=? AND m.image_id IS NULL)",
+    )
+    .bind(&post.source_type)
+    .bind(&post.source_post_id)
+    .bind(position.index)
+    .fetch_one(conn)
+    .await?)
+}
+
 #[async_trait]
 impl ImportRepository for Db {
     async fn lookup_source_post(&self, request: SourceLookup) -> Result<bool> {
         // Read-only dry runs may be pointed at a database before migration 006.
-        let tracks_media: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='post_media')",
+        let (tracks_media, tracks_purges): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='post_media'),
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_legacy_post')",
         )
         .fetch_one(&self.pool)
         .await?;
-        let legacy = "EXISTS (SELECT 1 FROM image_asset WHERE post_id=p.id)
+        let purged = if tracks_purges {
+            "OR EXISTS (SELECT 1 FROM purged_legacy_post WHERE post_id=p.id)"
+        } else {
+            ""
+        };
+        let legacy = format!(
+            "(EXISTS (SELECT 1 FROM image_asset WHERE post_id=p.id) {purged})
                       AND NOT EXISTS (SELECT 1 FROM image_asset a JOIN tag_job j ON j.image_id=a.id
-                                      WHERE a.post_id=p.id AND j.status='uploading')";
+                                      WHERE a.post_id=p.id AND j.status='uploading')"
+        );
         // For tracked posts, a corrected download can replace a failed asset at a
         // given position. Only current links matter, not abandoned attempts.
         let known = if tracks_media {
@@ -194,12 +219,12 @@ impl ImportRepository for Db {
                 "COALESCE((
                     SELECT MAX(m.expected_count) IS NOT NULL
                         AND COUNT(*) = MAX(m.expected_count) AND COUNT(a.upload_expires_at) = 0
-                    FROM post_media m JOIN image_asset a ON a.id=m.image_id
+                    FROM post_media m LEFT JOIN image_asset a ON a.id=m.image_id
                     WHERE m.post_id=p.id GROUP BY m.post_id
                 ), ({legacy}))"
             )
         } else {
-            legacy.to_owned()
+            legacy
         };
         let sql = format!("SELECT EXISTS(SELECT 1 FROM post p WHERE source_type=? AND source_post_id=? AND ({known}))");
         Ok(sqlx::query_scalar(&sql)
@@ -218,7 +243,13 @@ impl ImportRepository for Db {
         .fetch_one(&self.pool)
         .await?;
         if !exists {
-            return Ok(None);
+            if request.post.position.is_none() {
+                return Ok(None);
+            }
+            let mut conn = self.pool.acquire().await?;
+            return Ok(purged_position(&mut conn, &request.post)
+                .await?
+                .then_some(false));
         }
         let compressed = request
             .post
@@ -227,12 +258,19 @@ impl ImportRepository for Db {
             .map(compress_json)
             .transpose()?;
         let mut tx = self.writer().await?;
-        let id = sqlx::query_scalar(
+        if purged_position(&mut tx, &request.post).await? {
+            return Ok(Some(false));
+        }
+        let Some(id) = sqlx::query_scalar(
             "SELECT id FROM image_asset WHERE sha256=? AND upload_expires_at IS NULL",
         )
         .bind(&request.sha256)
-        .fetch_one(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            // Purged between the fast read and the write lock.
+            return Ok(None);
+        };
         let post = post_id(&mut tx, &request.post, compressed).await?;
         let promoted = promote(&mut tx, id, post).await?;
         link_media(&mut tx, post, id, request.post.position.as_ref()).await?;
@@ -266,6 +304,9 @@ impl ImportRepository for Db {
             random_id()?
         );
         let mut tx = self.writer().await?;
+        if purged_position(&mut tx, &check.post).await? {
+            return Ok(UploadClaim::Duplicate { promoted: false });
+        }
         let existing = sqlx::query_as::<_, (i64, Option<bool>)>(
             "SELECT id, upload_expires_at > unixepoch() FROM image_asset WHERE sha256=?",
         )

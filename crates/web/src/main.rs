@@ -272,6 +272,7 @@ fn router(state: AppState, workers: Router<AppState>) -> Router {
         .route("/artists", get(index::directory))
         .route("/image/:id", get(viewer::image))
         .route("/api/images", get(api::list_images))
+        .route("/api/trash", delete(api::empty_trash))
         .route(
             "/api/images/:id",
             get(api::get_image).delete(api::trash_image),

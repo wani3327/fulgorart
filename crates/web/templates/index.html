@@ -19,8 +19,22 @@
   </nav>
 </header>
 {% if trash %}
-<h2 class="section-title">Trash</h2>
-<p class="app-subtitle">Open an image to restore it. Moving an image here keeps its files and tags.</p>
+<div class="controls trash-header">
+  <div>
+    <h2 class="section-title">Trash <span class="muted">{{ trash_ids|length }} total</span></h2>
+    <p class="app-subtitle">Open an item to restore it. Emptying Trash permanently deletes all items, including hidden ones.</p>
+  </div>
+  {% if trash_ids %}
+  <button type="button" class="danger" id="empty-trash" data-ids="[{{ trash_ids|join(',') }}]">Empty Trash</button>
+  {% endif %}
+</div>
+{% if pending %}
+<div class="controls trash-pending">
+  <span role="status">Storage cleanup is pending for {{ pending }} deleted item{% if pending != 1 %}s{% endif %}.</span>
+  <button type="button" id="retry-cleanup">Retry cleanup</button>
+</div>
+{% endif %}
+<p role="status" id="trash-feedback" hidden></p>
 {% endif %}
 {% macro option(value, label, selected) -%}
 <option value="{{ value }}"{% if selected == value %} selected{% endif %}>{{ label }}</option>

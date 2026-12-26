@@ -218,6 +218,9 @@ button[type="submit"], .restore {
 button[type="submit"]:hover, .restore:hover { background: var(--accent-hover); color: var(--on-accent); }
 button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
 
+.trash-header { justify-content: space-between; }
+.trash-pending, #trash-feedback { margin-top: 0.75rem; color: var(--danger); }
+
 /* Search and filters */
 #gallery-search, .search, .directory-search {
   display: flex;

@@ -176,6 +176,20 @@ impl R2Client {
         .await
     }
 
+    /// DELETE is idempotent. Retry both objects if either request failed.
+    pub async fn delete_media(&self, key_base: &str) -> Result<()> {
+        for key in [original_key(key_base), thumbnail_key(key_base)] {
+            self.client
+                .delete_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("Failed to delete R2 object"))?;
+        }
+        Ok(())
+    }
+
     pub fn object_url(&self, key: &str) -> String {
         format!(
             "{}/{}/{}",

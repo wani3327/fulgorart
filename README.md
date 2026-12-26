@@ -279,9 +279,24 @@ with its original creation time. Uploads in progress are counted separately.
   A limit hides unrated images too. Blur covers every image without a
   general rating until you reveal it on the detail page. Ratings depend
   on the stored tags and may be inaccurate.
-- **Move to trash** hides one image from the gallery, dashboard and new
-  tagging batches. Open it under **Trash** to restore it. Files, tags and
-  duplicate detection are retained indefinitely. No R2 objects are removed.
+- **Move to trash** hides an image or video from the gallery, dashboard and
+  new tagging batches. Files and tags stay intact. Open the item in **Trash**
+  to restore it. Nothing expires automatically.
+- **Empty Trash** permanently removes every item in Trash, including those
+  hidden by filters or content limits. Review the total before confirming.
+  If another tab changes the contents, reload and confirm again.
+  The library removes the media records, tag assignments and tagging jobs,
+  then deletes unshared originals and previews from R2. The web app's R2
+  credentials need object deletion permission. If cleanup fails or is
+  interrupted, return to **Trash** and select **Retry cleanup**. This only
+  retries pending files. Newly trashed items remain restorable.
+
+Posts and authors remain after deletion. X still recognizes completed posts,
+and retrying an incomplete post skips permanently deleted media positions.
+Keep gallery-dl's download archive. It avoids repeat downloads, including for
+older imports without position metadata. Replayed files with known source
+positions are skipped by the importer. The same bytes from an unrelated post
+can be imported again after permanent deletion.
 
 Templates and static assets are read from `crates/web/templates` and
 `crates/web/assets` on each request.

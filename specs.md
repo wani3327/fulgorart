@@ -78,6 +78,7 @@ Fields:
 - `sha256`
 - `s3_key_base`
 - `upload_token`, `upload_expires_at` (nullable)
+- `deleted_at` (nullable, set while in Trash)
 - `width`, `height` (nullable)
 - `file_size` (nullable)
 - `content_type`
@@ -90,7 +91,17 @@ Constraint:
 #### `post_media`
 Tracks each adapter post's expected number of images and maps each position to
 an asset. Multiple positions and posts can refer to the same content. Source
-lookups retry partial posts independently of gallery attribution.
+lookups retry partial posts independently of gallery attribution. Emptying Trash
+sets the corresponding `image_id` references to NULL. These positions still
+count toward completion and cannot be imported again.
+
+#### `purged_legacy_post`
+Keeps post IDs for purged media that predate position tracking, so a known
+post can still be distinguished from an empty post after a failed import.
+
+#### `pending_trash_delete`
+Holds unreferenced R2 key bases in the same transaction that deletes the
+assets. A key leaves this queue after both object deletions succeed.
 
 #### `tag`
 Normalized tag dictionary.
