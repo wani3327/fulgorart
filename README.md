@@ -134,8 +134,9 @@ Local workers append timestamped events to the same file and retain console
 output. The Pixiv script forwards downloader output through the CLI. Cloud Run
 builds use Cloud Logging. Levels are `off`, `error`, `warn`, `info`, `debug`
 and `trace`. CLI summaries remain visible even when file logging is filtered.
-At the next write after UTC midnight or the size threshold, the worker
-archives the log. Archives remain until you remove them manually. The legacy
+Workers rotate the log weekly at the first startup or write after Monday
+00:00 UTC, or sooner if the next entry would exceed the size limit.
+Archives remain until you remove them manually. The legacy
 `retention_days` setting is ignored. Monitor available disk space and keep the
 volume private because logs can contain filenames, URLs and error details.
 

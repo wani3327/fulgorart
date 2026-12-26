@@ -2,7 +2,7 @@
 //! sibling file so rotation cannot strand other processes on the old inode.
 use crate::config;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -45,6 +45,10 @@ struct Log {
     limit: u64,
 }
 
+fn previous_week(modified: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    modified < now && modified.iso_week() != now.iso_week()
+}
+
 impl Log {
     fn append(&self, buf: &[u8]) -> io::Result<()> {
         let mut options = OpenOptions::new();
@@ -63,7 +67,7 @@ impl Log {
         let now = Utc::now();
         let modified: DateTime<Utc> = meta.modified()?.into();
         let rotate = meta.len() > 0
-            && (modified.date_naive() < now.date_naive()
+            && (previous_week(modified, now)
                 || meta.len() + buf.len() as u64 + self.worker.len() as u64 + 3 > self.limit);
         if rotate {
             drop(file);
@@ -93,5 +97,20 @@ impl Write for Log {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_follows_monday_utc_even_across_new_year() {
+        let monday = "2024-12-30T00:00:00Z".parse().unwrap();
+        let sunday = "2025-01-05T23:59:59Z".parse().unwrap();
+        let next = "2025-01-06T00:00:00Z".parse().unwrap();
+        assert!(!previous_week(monday, sunday));
+        assert!(previous_week(sunday, next));
+        assert!(!previous_week(next, sunday));
     }
 }
