@@ -48,6 +48,7 @@ pub(super) async fn is_video_input(path: &Path) -> Result<bool> {
 
 async fn run(tool: &str, args: &[&str], path: &Path, output: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = Command::new(tool);
+    cmd.env("TMPDIR", fulgorart_core::config::get().data_dir().join("tmp"));
     cmd.kill_on_drop(true)
         .args(INPUT_OPTIONS)
         .args(args)

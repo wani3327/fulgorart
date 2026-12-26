@@ -5,11 +5,10 @@
 //! adapter, add a `Source` variant, and call `ingest` with it.
 
 use std::io::{self, BufRead as _, Write as _};
-use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args as ClapArgs, Subcommand};
-use fulgorart_db::{Db, DbConfig};
+use fulgorart_db::Db;
 use fulgorart_ingestor::{
     x::{self as x_api, XAppConfig},
     SourceAdapter, SourcePost, XAdapter,
@@ -68,7 +67,7 @@ pub async fn run(args: Args) -> Result<()> {
             Some(XCommand::Login) => x_login(&x_config()?).await,
             None => {
                 let adapter = XAdapter::new(x_config()?)?;
-                println!("source=x user=@{}", adapter.username().await);
+                report!("source=x user=@{}", adapter.username().await);
                 ingest_with(&adapter, &x.options).await
             }
         },
@@ -78,12 +77,8 @@ pub async fn run(args: Args) -> Result<()> {
 /// X app settings; the token file defaults to sitting next to the DB, so it
 /// lives in the same volume in Docker.
 fn x_config() -> Result<XAppConfig> {
-    let db_path = DbConfig::from_env().path;
-    let default_token_path = db_path
-        .parent()
-        .map(|dir| dir.join("x-token.json"))
-        .unwrap_or_else(|| PathBuf::from("x-token.json"));
-    XAppConfig::from_env(default_token_path)
+    let config = fulgorart_core::config::get();
+    XAppConfig::from_config(&config.ingest.x, config.data_dir().join("x-token.json"))
 }
 
 async fn x_login(config: &XAppConfig) -> Result<()> {
@@ -116,7 +111,7 @@ async fn ingest_with(adapter: &dyn SourceAdapter, options: &IngestOptions) -> Re
         Some(crate::connect_r2().await?)
     };
     let summary = ingest(adapter, &db, r2.as_ref(), options).await?;
-    println!(
+    report!(
         "pages={} new_posts={} known_posts={} uploaded_images={} duplicate_images={} failed_images={}{}",
         summary.pages,
         summary.new_posts,
@@ -177,7 +172,7 @@ pub async fn ingest(
             summary.new_posts += 1;
 
             let Some(r2) = r2 else {
-                println!(
+                report!(
                     "would_import post={} images={}",
                     post.source_post_url,
                     post.image_urls.len()
@@ -188,20 +183,20 @@ pub async fn ingest(
                 match import_image(adapter, db, r2, post, index, url).await {
                     Ok(ImportOutcome::Uploaded { image_id, key }) => {
                         summary.uploaded += 1;
-                        println!("uploaded post={} image_id={image_id} key={key}", post.source_post_url);
+                        report!("uploaded post={} image_id={image_id} key={key}", post.source_post_url);
                     }
                     Ok(ImportOutcome::Duplicate { sha256, promoted }) => {
                         summary.duplicates += 1;
                         let action = if promoted { "promoted" } else { "skipped_duplicate" };
-                        println!("{action} post={} sha256={sha256}", post.source_post_url);
+                        report!("{action} post={} sha256={sha256}", post.source_post_url);
                     }
                     Ok(ImportOutcome::Rejected(reason)) => {
                         summary.failed += 1;
-                        eprintln!("image_rejected post={} url={url} reason={reason}", post.source_post_url);
+                        report_error!("image_rejected post={} url={url} reason={reason}", post.source_post_url);
                     }
                     Err(error) => {
                         summary.failed += 1;
-                        eprintln!("image_failed post={} url={url} error={error:#}", post.source_post_url);
+                        report_error!("image_failed post={} url={url} error={error:#}", post.source_post_url);
                     }
                 }
             }

@@ -27,42 +27,33 @@ struct TagResult {
 }
 
 #[cfg(not(feature = "gcp"))]
-fn init_tracing() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .try_init()
-        .ok();
+fn init_tracing() -> Result<()> {
+    fulgorart_core::logging::init("tagger")
 }
 
 #[cfg(feature = "gcp")]
-fn init_tracing() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
+fn init_tracing() -> Result<()> {
+    use tracing_subscriber::prelude::*;
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        // Cloud Run returns predictions through NOTICE events even at level=off.
+        .with(fulgorart_core::logging::filter().add_directive("tag_result=info".parse()?))
         .with(tracing_stackdriver::layer())
-        .try_init()
-        .ok();
+        .try_init()?;
+    Ok(())
 }
 
 #[cfg(not(feature = "gcp"))]
 fn log_tag_result(result: &TagResult) -> Result<()> {
-    tracing::info!("{}", serde_json::to_string(result)?);
+    let json = serde_json::to_string(result)?;
+    println!("{json}");
+    tracing::info!(target: "progress", "{json}");
     Ok(())
 }
 
 #[cfg(feature = "gcp")]
 fn log_tag_result(result: &TagResult) -> Result<()> {
     tracing::info!(
+        target: "tag_result",
         severity = %tracing_stackdriver::LogSeverity::Notice,
         "{}",
         serde_json::to_string(result)?
@@ -153,14 +144,16 @@ async fn process_urls(tagger: &Wd14Tagger, urls: &[String]) -> Result<Vec<TagRes
 
 fn main() -> Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    run_app().inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
 async fn run_app() -> Result<()> {
-    init_tracing();
+    init_tracing()?;
 
-    let tagger = Wd14Tagger::from_env()?;
+    let settings =
+        fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger);
+    let tagger = Wd14Tagger::from_config(&settings)?;
     let res = match parse_args()? {
         CliMode::LocalPaths(paths) => process_paths(&tagger, &paths).await?,
         CliMode::Urls(urls) => process_urls(&tagger, &urls).await?,

@@ -112,8 +112,7 @@ impl Wd14Tagger {
         })
     }
 
-    pub fn from_env() -> Result<Self> {
-        let config = config::TaggerConfig::from_env();
+    pub fn from_config(config: &TaggerConfig) -> Result<Self> {
         Self::new(
             &config.model_path,
             &config.labels_path,

@@ -7,20 +7,23 @@ pub struct TaggerConfig {
 }
 
 impl TaggerConfig {
-    pub fn from_env() -> Self {
+    pub fn from_config(settings: &fulgorart_core::config::Tagger) -> Self {
+        // The container ships a SwinV2 model. Native installations historically
+        // use the ConvNext model under ./models.
+        let bundled = std::path::Path::new("/app/wd-swinv2.onnx").is_file();
+        let (model, labels) = if bundled {
+            ("/app/wd-swinv2.onnx", "/app/selected_tags.csv")
+        } else {
+            ("./models/wd14-convnext.onnx", "./models/selected_tags.csv")
+        };
         Self {
-            model_path: std::env::var("WD14_MODEL_PATH")
-                .unwrap_or_else(|_| "./models/wd14-convnext.onnx".to_string()),
-            labels_path: std::env::var("WD14_LABELS_PATH")
-                .unwrap_or_else(|_| "./models/selected_tags.csv".to_string()),
-            general_threshold: std::env::var("WD14_GENERAL_THRESHOLD")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0.35),
-            character_threshold: std::env::var("WD14_CHARACTER_THRESHOLD")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0.75),
+            model_path: settings.model_path.clone().unwrap_or_else(|| model.into()),
+            labels_path: settings
+                .labels_path
+                .clone()
+                .unwrap_or_else(|| labels.into()),
+            general_threshold: settings.general_threshold.unwrap_or(0.35),
+            character_threshold: settings.character_threshold.unwrap_or(0.75),
         }
     }
 }

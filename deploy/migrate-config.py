@@ -10,6 +10,8 @@ import tomllib
 
 # Only explicitly public fields may move out of the protected dotenv file.
 FIELDS = {
+    "RUST_LOG": "logging.level",
+    "FULGORART_DECODE_MEMORY_MIB": "ingest.decode_memory_mib",
     "FULGORART_WEB_PORT": "web.port",
     "FULGORART_PORT": "web.port",
     "FULGORART_DB_PATH": "database.path",
@@ -51,9 +53,12 @@ def convert(path, settings, secrets):
             if "$" in raw or "`" in raw:
                 raise ValueError
             value, = shlex.split(raw, comments=True)
-            if key in ("port", "concurrency", "abort_after", "batch_size", "local_batch_size"):
+            if key in ("port", "decode_memory_mib", "concurrency", "abort_after", "batch_size", "local_batch_size"):
                 value = int(value)
                 if value <= 0:
+                    raise ValueError
+            elif key == "level":
+                if value.lower() not in ("off", "error", "warn", "info", "debug", "trace"):
                     raise ValueError
             elif key.endswith("_threshold"):
                 value = float(value)

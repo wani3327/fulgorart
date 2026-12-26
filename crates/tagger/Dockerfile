@@ -46,8 +46,6 @@ COPY --from=builder /app/lib /app/lib
 COPY --from=builder /app/wd-swinv2.onnx /app/wd-swinv2.onnx
 COPY --from=builder /app/selected_tags.csv /app/selected_tags.csv
 
-ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so \
-    WD14_MODEL_PATH=/app/wd-swinv2.onnx \
-    WD14_LABELS_PATH=/app/selected_tags.csv
+ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so
 
 ENTRYPOINT ["fulgorart-tagger"]

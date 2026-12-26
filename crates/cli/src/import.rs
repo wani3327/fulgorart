@@ -60,7 +60,11 @@ impl Original {
             return video::prepare(path).await;
         }
         let source = self.clone();
-        let limit = decode_limit()?;
+        let mib = fulgorart_core::config::get()
+            .ingest
+            .decode_memory_mib
+            .map_or(256, |n| u64::from(n.get()));
+        let limit = mib * 1024 * 1024;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             match source {
@@ -73,14 +77,6 @@ impl Original {
         })
         .await?
     }
-}
-
-fn decode_limit() -> Result<u64> {
-    let mib = std::env::var("FULGORART_DECODE_MEMORY_MIB")
-        .unwrap_or_else(|_| "256".into())
-        .parse::<std::num::NonZeroU32>()
-        .context("FULGORART_DECODE_MEMORY_MIB must be a positive integer")?;
-    Ok(u64::from(mib.get()) * 1024 * 1024)
 }
 
 /// Where originals and previews go. R2 in production, a fake in tests.

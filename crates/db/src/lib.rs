@@ -3,30 +3,9 @@ mod library;
 pub use dashboard::SourceStats;
 pub use library::*;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
-
-#[derive(Debug, Clone)]
-pub struct DbConfig {
-    pub path: PathBuf,
-}
-
-impl DbConfig {
-    pub fn from_env() -> Self {
-        let path = if let Ok(s) = std::env::var("FULGORART_DB_PATH") {
-            PathBuf::from(s)
-        } else if let Ok(s) = std::env::var("XDG_DATA_HOME") {
-            PathBuf::from(s).join("fulgorart.db")
-        } else if let Ok(s) = std::env::var("HOME") {
-            PathBuf::from(s).join(".local/share/fulgorart.db")
-        } else {
-            PathBuf::from("./fulgorart.db")
-        };
-
-        Self { path }
-    }
-}
 
 use sqlx::SqlitePool;
 use tracing::instrument;
@@ -457,9 +436,16 @@ impl Db {
     /// A crash releases the OS lock even if the uploading row survives.
     pub async fn lock_upload(&self, bucket: u8) -> Result<std::fs::File> {
         let path = self.pool.connect_options().as_ref().clone().get_filename();
-        let mut name = path.as_os_str().to_owned();
+        let directory = path.parent().unwrap_or(Path::new(".")).join("locks");
+        tokio::fs::create_dir_all(&directory).await?;
+        let mut name = path.file_name()
+            .ok_or_else(|| anyhow::anyhow!("Missing database filename"))?
+            .to_owned();
         name.push(format!(".upload-{bucket:02x}.lock"));
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(name)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join(name))?;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),

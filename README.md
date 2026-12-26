@@ -72,16 +72,24 @@ and refuses to overwrite an existing `config/`. Archive old env files outside
 the Compose directory after verification so Compose won't load stale overrides.
 Keep any host-specific Compose interpolation variables in the host environment.
 
-### Overrides
+### Settings and precedence
 
-CLI flags take priority over the process environment, then `secrets.env`,
-then TOML, then built-in defaults. Without either new application file, native
-binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
-`FULGORART_PASSWORD` enable Basic Auth. The same aliases work for
-`FULGORART_WEB_PORT` and `FULGORART_PORT`.
+Application settings come from `config/config.toml`. Explicit CLI flags take
+priority for that invocation. Omitted keys use built-in defaults. Set
+`FULGORART_CONFIG_DIR` to select a different configuration directory.
+Credentials can come from the process environment or `secrets.env`, in that
+order. Both `FULGORART_WEB_PASSWORD` and `FULGORART_PASSWORD` enable Basic Auth.
+
+**Before upgrading**, check that `database.path` points to your existing
+database and copy any application overrides into TOML. In particular,
+`FULGORART_DB_PATH`, `GDL_CONCURRENCY`, `RUST_LOG` and `WD14_MODEL_PATH` no
+longer override TOML. Without a TOML file or explicit configuration directory,
+Rust binaries still support legacy environment settings, including Cloud Run
+job variables. Native runs load the old `.env` only when both configuration
+files are absent.
 
 - `ingest.concurrency` controls simultaneous gallery imports. Start at 1 on small hosts.
-- `ingest.decode_memory_mib` (or `FULGORART_DECODE_MEMORY_MIB`) sets a best-effort
+- `ingest.decode_memory_mib` sets a best-effort
   budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
   limits are left in place for retry. Total process memory also includes the
   thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
@@ -94,6 +102,46 @@ binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
   `FULGORART_X_CLIENT_SECRET` for confidential clients. Match your OAuth
   callback to `ingest.x.redirect_uri`. The token defaults to `x-token.json`
   beside the CLI database.
+
+### Data volume and logging
+
+The parent of `database.path` is the shared data directory. With Compose the
+existing named volume has the following layout.
+
+```text
+/data/
+  fulgorart.db
+  logs/fulgorart.log
+  locks/log.lock
+  locks/fulgorart.db.upload-XX.lock
+  tmp/
+```
+
+SQLite manages its own WAL and shared-memory files beside the database.
+FFmpeg uses `tmp/` for temporary files. **Stop old importers before switching
+all workers to the new layout.** Old and new versions use different lock paths.
+Existing lock files are left alone. Once all old workers have stopped, obsolete
+`*.db.upload-XX.lock` files at the volume root can be removed. The host Pixiv
+script keeps its own run lock in `gdl/state/locks/ingest.lock`.
+
+```toml
+[logging]
+level = "info"
+retention_days = 7
+max_size_mib = 50
+```
+
+Local workers append timestamped events to the same file and retain console
+output. The Pixiv script forwards downloader output through the CLI. Cloud Run
+builds use Cloud Logging. Levels are `off`, `error`, `warn`, `info`, `debug`
+and `trace`. CLI summaries remain visible even when file logging is filtered.
+At the next write after UTC midnight or the size threshold, the worker
+archives the log. Startup and rotation remove expired archives. Keep the
+volume private because logs can contain filenames, URLs and error details.
+
+```bash
+docker compose exec web tail -F /data/logs/fulgorart.log
+```
 
 ### Ingest liked posts (`cli ingestor <service>`)
 
@@ -123,7 +171,7 @@ Save grabbed liked images into a directory:
 
 ```bash
 cargo run --bin fulgorart-ingestor -- ./data/ingestor
-# or use FULGORART_INGESTOR_OUTPUT_DIR and omit the argument
+# or set ingest.output_dir in config.toml and omit the argument
 ```
 
 The binary saves files under `<output-dir>/<source_type>/<source_post_id>/`.
@@ -287,7 +335,7 @@ full image buffer can use more memory.
 If the SHA-256 matches an `uploading` row, it
 rewrites the original and thumbnail at the existing keys before queuing the
 job. Keep the staged image and metadata until this succeeds. File locks
-beside SQLite serialize uploads with the same SHA-256 prefix. Upgrade all importers sharing
+under `locks/` serialize uploads with the same SHA-256 prefix. Upgrade all importers sharing
 that database before relying on the lock.
 
 The metadata reader only needs `category` and `id`; everything else is optional
@@ -296,9 +344,8 @@ Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 `cli gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
 
 The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
-Python's built-in `tomllib` inside the image. Host environment variables
-`PIXIV_BOOKMARKS_URL`, `GDL_ARCHIVE` and `GDL_ABORT_AFTER` override those
-settings. Only the migration helper requires host Python.
+Python's built-in `tomllib` inside the image. Set `bookmarks_url`, `archive` and
+`abort_after` in this table. Only the migration helper requires host Python.
 
 Run `docker compose run --rm gdl pixiv` to download only. Other arguments
 pass through to gallery-dl, for example `docker compose run --rm gdl --version`.

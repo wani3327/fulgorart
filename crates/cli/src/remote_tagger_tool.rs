@@ -18,7 +18,7 @@ pub struct Args {
     /// Number of pending jobs sent to one Cloud Run execution. Each execution
     /// pulls the tagger image once, so bigger batches mean fewer pulls; keep
     /// one batch well inside the job's task timeout (~3.5s per image)
-    #[arg(long, env = "FULGORART_REMOTE_BATCH_SIZE", default_value_t = 150)]
+    #[arg(long, default_value_t = fulgorart_core::config::get().tagger.batch_size.map_or(150, |v| i64::from(v.get())))]
     pub batch_size: i64,
 
     /// How long to keep polling Cloud Logging for an execution's results
@@ -47,17 +47,11 @@ pub struct CloudRunJob {
 }
 
 impl CloudRunJob {
-    pub fn from_env() -> Result<Self> {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .with_context(|| format!("{name} must be set"))
-        };
+    pub fn from_config(settings: &fulgorart_core::config::CloudRun) -> Result<Self> {
         Ok(Self {
-            project_id: var("FULGORART_GCP_PROJECT_ID")?,
-            location: var("FULGORART_GCP_REGION")?,
-            job_name: var("FULGORART_CLOUD_RUN_JOB_NAME")?,
+            project_id: settings.project_id.clone().context("Set tagger.cloud_run.project_id")?,
+            location: settings.region.clone().context("Set tagger.cloud_run.region")?,
+            job_name: settings.job_name.clone().context("Set tagger.cloud_run.job_name")?,
         })
     }
 
@@ -119,14 +113,17 @@ impl CloudRunJob {
         );
 
         // Only forward explicit inference settings. Leave job credentials and paths alone.
-        let thresholds = ["WD14_GENERAL_THRESHOLD", "WD14_CHARACTER_THRESHOLD"]
-            .into_iter()
-            .filter_map(|name| {
-                let value = std::env::var(name).ok()?;
-                Some(google_cloud_run_v2::model::EnvVar::new()
-                    .set_name(name)
-                    .set_value(value))
-            });
+        let config = &fulgorart_core::config::get().tagger;
+        let thresholds = [
+            ("WD14_GENERAL_THRESHOLD", config.general_threshold),
+            ("WD14_CHARACTER_THRESHOLD", config.character_threshold),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            Some(google_cloud_run_v2::model::EnvVar::new()
+                .set_name(name)
+                .set_value(value?.to_string()))
+        });
         let co = ContainerOverride::new().set_env(thresholds).set_args(
             jobs.iter()
                 .map(|job| format!("r2://{}", storage::original_key(&job.s3_key_base))),
@@ -161,7 +158,7 @@ impl CloudRunJob {
                 }
                 Err(error) if errors + 1 < MAX_CONSECUTIVE_API_ERRORS => {
                     errors += 1;
-                    eprintln!("reading execution failed ({errors}), retrying: {error}");
+                    report_error!("reading execution failed ({errors}), retrying: {error}");
                     tokio::time::sleep(API_ERROR_RETRY_DELAY).await;
                     continue;
                 }
@@ -323,7 +320,7 @@ async fn collect_results(
             }
             Err(error) if errors + 1 < MAX_CONSECUTIVE_API_ERRORS => {
                 errors += 1;
-                eprintln!("execution={execution} reading logs failed ({errors}), retrying: {error:#}");
+                report_error!("execution={execution} reading logs failed ({errors}), retrying: {error:#}");
                 tokio::time::sleep(API_ERROR_RETRY_DELAY).await;
                 continue;
             }
@@ -385,13 +382,13 @@ async fn run_batch(
             }
         };
         let execution = execution_id(&execution_name).to_owned();
-        println!("execution={execution} jobs={}", jobs.len());
+        report!("execution={execution} jobs={}", jobs.len());
 
         match cloud_run.wait_for_execution(&execution_name).await {
             Ok(ExecutionOutcome::Succeeded) => break (execution, None, true),
             Ok(ExecutionOutcome::NotStarted(reason)) => match retry_delays.next() {
                 Some(delay) => {
-                    eprintln!(
+                    report_error!(
                         "execution={execution} never started, retrying batch in {}s: {reason}",
                         delay.as_secs()
                     );
@@ -406,7 +403,7 @@ async fn run_batch(
         }
     };
     if let Some(reason) = &execution_failure {
-        eprintln!("execution={execution} {reason}");
+        report_error!("execution={execution} {reason}");
     }
 
     let mut collect_error = None;
@@ -416,7 +413,7 @@ async fn run_batch(
             Err(error) => {
                 // Don't abort and leave the batch stuck in "running": fail the
                 // images with the reason below so they can be requeued.
-                eprintln!("execution={execution} {error:#}");
+                report_error!("execution={execution} {error:#}");
                 collect_error = Some(format!("{error:#}"));
                 HashMap::new()
             }
@@ -450,13 +447,13 @@ async fn run_batch(
         match outcome {
             Ok(()) => {
                 db.update_tag_job_status(job.job_id, "tagged", None).await?;
-                println!("tagged image_id={} key={}", job.image_id, job.s3_key_base);
+                report!("tagged image_id={} key={}", job.image_id, job.s3_key_base);
             }
             Err(error) => {
                 let message = format!("{error:#}");
                 db.update_tag_job_status(job.job_id, "failed", Some(&message))
                     .await?;
-                eprintln!(
+                report_error!(
                     "tag_job_failed job_id={} image_id={} error={}",
                     job.job_id, job.image_id, message
                 );
@@ -470,13 +467,14 @@ async fn run_batch(
 pub async fn run(args: Args, db: &Db, cloud_run: &CloudRunJob) -> Result<()> {
     let batch_size = args.batch_size.max(1);
     let log_wait = Duration::from_secs(args.log_wait_secs);
-    let labels = Wd14LabelIndex::from_env()?;
+    let settings = fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger);
+    let labels = Wd14LabelIndex::load(&settings.labels_path)?;
     let mut batches = 0;
 
     while args.max_batches.is_none_or(|max| batches < max) {
         let jobs = db.get_pending_tag_jobs_with_keys(batch_size).await?;
         if jobs.is_empty() {
-            println!("no_uploaded_tag_jobs");
+            report!("no_uploaded_tag_jobs");
             break;
         }
 

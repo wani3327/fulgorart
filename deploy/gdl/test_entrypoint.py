@@ -16,29 +16,28 @@ class DownloaderTests(unittest.TestCase):
 
     def test_defaults(self):
         self.path.write_text(self.settings)
-        self.assertEqual(entrypoint.pixiv_args(self.path, {}), [
+        self.assertEqual(entrypoint.pixiv_args(self.path), [
             "--download-archive", "/state/pixiv.arc", "-A", "20",
             "--write-metadata", "-D", "/staging", "--", self.url,
         ])
 
-    def test_settings_and_overrides(self):
+    def test_settings_ignore_environment(self):
         self.path.write_text(self.settings + 'archive = "a b.arc"\nabort_after = 4')
-        args = entrypoint.pixiv_args(self.path, {})
+        args = entrypoint.pixiv_args(self.path)
         self.assertEqual(args[1:4], ["/state/a b.arc", "-A", "4"])
         env = dict(PIXIV_BOOKMARKS_URL=self.url + "3", GDL_ARCHIVE="test.arc", GDL_ABORT_AFTER="7")
-        args = entrypoint.pixiv_args(self.path, env)
-        self.assertEqual(args[1:4], ["/state/test.arc", "-A", "7"])
-        self.assertEqual(args[-1], self.url + "3")
+        with patch.dict("os.environ", env):
+            self.assertEqual(entrypoint.pixiv_args(self.path), args)
 
     def test_gallery_dl_receives_raw_abort_value(self):
         self.path.write_text(self.settings + "abort_after = 0")
-        self.assertEqual(entrypoint.pixiv_args(self.path, {})[3], "0")
+        self.assertEqual(entrypoint.pixiv_args(self.path)[3], "0")
 
     def test_bad_settings(self):
         for text in ["", "[broken", self.settings + 'archive = "../other"']:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.path.write_text(text)
-                entrypoint.pixiv_args(self.path, {})
+                entrypoint.pixiv_args(self.path)
 
     @patch("entrypoint.os.execvp")
     def test_passthrough(self, execute):

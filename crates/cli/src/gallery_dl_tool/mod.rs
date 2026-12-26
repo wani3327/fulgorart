@@ -35,7 +35,7 @@ pub struct Args {
     #[arg(long)]
     pub remove_imported: bool,
     /// Maximum concurrent imports. Uploads can overlap while image decoding runs one at a time.
-    #[arg(long, env = "GDL_CONCURRENCY", default_value = "1")]
+    #[arg(long, default_value_t = fulgorart_core::config::get().ingest.concurrency.unwrap_or(NonZeroUsize::MIN))]
     pub concurrency: NonZeroUsize,
 }
 
@@ -152,7 +152,7 @@ async fn import_file(db: &Db, store: &dyn MediaStore, item: &WorkItem) -> Result
 
 fn remove_file(path: &Path) {
     if let Err(error) = std::fs::remove_file(path) {
-        eprintln!("could not remove {}: {error}", path.display());
+        report_error!("could not remove {}: {error}", path.display());
     }
 }
 
@@ -179,7 +179,7 @@ fn read_sidecar(path: PathBuf, summary: &mut Summary) -> Option<WorkItem> {
     let candidates = [PathBuf::from(with_ext), path.with_extension("json")];
     let Some(sidecar) = candidates.into_iter().find(|p| p.is_file()) else {
         summary.no_metadata += 1;
-        eprintln!("no_metadata path={}", path.display());
+        report_error!("no_metadata path={}", path.display());
         return None;
     };
     let parsed = std::fs::File::open(&sidecar)
@@ -194,7 +194,7 @@ fn read_sidecar(path: PathBuf, summary: &mut Summary) -> Option<WorkItem> {
         }),
         Err(error) => {
             summary.no_metadata += 1;
-            eprintln!("bad_metadata path={} error={error:#}", sidecar.display());
+            report_error!("bad_metadata path={} error={error:#}", sidecar.display());
             None
         }
     }
@@ -260,7 +260,7 @@ impl<'de> Visitor<'de> for Dump<'_> {
                 }
                 Err(error) => {
                     self.summary.no_metadata += 1;
-                    eprintln!("bad_metadata file={} error={error:#}", path.display());
+                    report_error!("bad_metadata file={} error={error:#}", path.display());
                 }
             }
         }

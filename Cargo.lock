@@ -1476,7 +1476,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1484,9 +1483,11 @@ name = "fulgorart-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "dotenvy",
  "serde",
  "toml",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1521,7 +1522,6 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -1536,6 +1536,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "fulgorart-core",
  "image",
  "jpeg-decoder",
  "png",
@@ -1602,7 +1603,6 @@ dependencies = [
  "tower 0.4.13",
  "tower-http 0.5.2",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

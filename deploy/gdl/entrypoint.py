@@ -5,13 +5,13 @@ import sys
 import tomllib
 
 
-def pixiv_args(path, env):
+def pixiv_args(path):
     with path.open("rb") as stream:
         settings = tomllib.load(stream).get("ingest", {}).get("pixiv", {})
 
-    url = env.get("PIXIV_BOOKMARKS_URL", settings.get("bookmarks_url"))
-    archive = env.get("GDL_ARCHIVE", settings.get("archive", "pixiv.arc"))
-    abort_after = env.get("GDL_ABORT_AFTER", settings.get("abort_after", 20))
+    url = settings.get("bookmarks_url")
+    archive = settings.get("archive", "pixiv.arc")
+    abort_after = settings.get("abort_after", 20)
 
     if not url:
         raise ValueError("Set ingest.pixiv.bookmarks_url")
@@ -30,7 +30,7 @@ def pixiv_args(path, env):
 def main(args):
     if args == ["pixiv"]:
         try:
-            args = pixiv_args(Path("/config/config.toml"), os.environ)
+            args = pixiv_args(Path("/config/config.toml"))
         except (OSError, ValueError) as error:
             sys.exit(str(error))
     os.execvp("gallery-dl", ["gallery-dl", *args])

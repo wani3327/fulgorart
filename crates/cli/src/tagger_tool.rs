@@ -9,7 +9,7 @@ use fulgorart_tagger::{TagPrediction, Wd14Tagger};
 #[derive(Debug, Clone, ClapArgs)]
 pub struct Args {
     /// Number of pending jobs to process per fetch
-    #[arg(long, env = "TAGGER_BATCH_SIZE", default_value_t = 20)]
+    #[arg(long, default_value_t = fulgorart_core::config::get().tagger.local_batch_size.map_or(20, |v| i64::from(v.get())))]
     pub batch_size: i64,
 }
 
@@ -32,10 +32,8 @@ struct Wd14CsvRow {
 }
 
 impl Wd14LabelIndex {
-    pub(crate) fn from_env() -> Result<Self> {
-        let labels_path = std::env::var("WD14_LABELS_PATH")
-            .unwrap_or_else(|_| "./models/selected_tags.csv".to_string());
-        let mut reader = csv::Reader::from_path(&labels_path)
+    pub(crate) fn load(labels_path: &str) -> Result<Self> {
+        let mut reader = csv::Reader::from_path(labels_path)
             .with_context(|| format!("Cannot open WD14 labels CSV '{labels_path}'"))?;
         let mut by_tag_id = HashMap::new();
 
@@ -128,13 +126,14 @@ async fn apply_job_tags(
 
 pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
     let batch_size = args.batch_size.max(1);
-    let labels = Wd14LabelIndex::from_env()?;
-    let tagger = Wd14Tagger::from_env()?;
+    let settings = fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger);
+    let labels = Wd14LabelIndex::load(&settings.labels_path)?;
+    let tagger = Wd14Tagger::from_config(&settings)?;
 
     loop {
         let jobs = db.get_pending_tag_jobs_with_keys(batch_size).await?;
         if jobs.is_empty() {
-            println!("no_uploaded_tag_jobs");
+            report!("no_uploaded_tag_jobs");
             break;
         }
 
@@ -160,13 +159,13 @@ pub async fn run(args: Args, db: &Db, r2: &R2Client) -> Result<()> {
             match result {
                 Ok(()) => {
                     db.update_tag_job_status(job.job_id, "tagged", None).await?;
-                    println!("tagged image_id={} key={}", job.image_id, job.s3_key_base);
+                    report!("tagged image_id={} key={}", job.image_id, job.s3_key_base);
                 }
                 Err(error) => {
                     let message = format!("{error:#}");
                     db.update_tag_job_status(job.job_id, "failed", Some(&message))
                         .await?;
-                    eprintln!(
+                    report_error!(
                         "tag_job_failed job_id={} image_id={} error={}",
                         job.job_id, job.image_id, message
                     );

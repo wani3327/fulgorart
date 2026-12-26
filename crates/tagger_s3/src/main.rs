@@ -57,8 +57,8 @@ fn parse_args() -> Result<Vec<String>> {
     Ok(keys)
 }
 
-fn r2_config_from_env() -> Result<R2Config> {
-    let config = R2Config::from_env();
+fn r2_config() -> Result<R2Config> {
+    let config = R2Config::from_config(&fulgorart_core::config::get().storage);
     if config.access_key_id.is_empty() || config.secret_access_key.is_empty() {
         anyhow::bail!(
             "FULGORART_R2_ACCESS_KEY_ID and FULGORART_R2_SECRET_ACCESS_KEY are required for R2 mode"
@@ -68,42 +68,33 @@ fn r2_config_from_env() -> Result<R2Config> {
 }
 
 #[cfg(not(feature = "gcp"))]
-fn init_tracing() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .try_init()
-        .ok();
+fn init_tracing() -> Result<()> {
+    fulgorart_core::logging::init("tagger_s3")
 }
 
 #[cfg(feature = "gcp")]
-fn init_tracing() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
+fn init_tracing() -> Result<()> {
+    use tracing_subscriber::prelude::*;
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        // Cloud Run returns predictions through NOTICE events even at level=off.
+        .with(fulgorart_core::logging::filter().add_directive("tag_result=info".parse()?))
         .with(tracing_stackdriver::layer())
-        .try_init()
-        .ok();
+        .try_init()?;
+    Ok(())
 }
 
 #[cfg(not(feature = "gcp"))]
 fn log_tag_result(result: &TagResult) -> Result<()> {
-    tracing::info!("{}", serde_json::to_string(result)?);
+    let json = serde_json::to_string(result)?;
+    println!("{json}");
+    tracing::info!(target: "progress", "{json}");
     Ok(())
 }
 
 #[cfg(feature = "gcp")]
 fn log_tag_result(result: &TagResult) -> Result<()> {
     tracing::info!(
+        target: "tag_result",
         severity = %tracing_stackdriver::LogSeverity::Notice,
         "{}",
         serde_json::to_string(result)?
@@ -113,16 +104,18 @@ fn log_tag_result(result: &TagResult) -> Result<()> {
 
 fn main() -> Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    run_app().inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
 async fn run_app() -> Result<()> {
-    init_tracing();
+    init_tracing()?;
 
     let keys = parse_args()?;
-    let tagger = Wd14Tagger::from_env()?;
-    let r2_config = r2_config_from_env()?;
+    let settings =
+        fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger);
+    let tagger = Wd14Tagger::from_config(&settings)?;
+    let r2_config = r2_config()?;
     let r2 = R2Client::new(&r2_config).await?;
 
     // Log each result as soon as it is ready, and keep going when one image

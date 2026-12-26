@@ -91,8 +91,6 @@ COPY --from=builder \
     /usr/local/bin/fulgorart-cli
 
 
-ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so \
-    WD14_MODEL_PATH=/app/wd-swinv2.onnx \
-    WD14_LABELS_PATH=/app/selected_tags.csv
+ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so
 
 RUN ln -s /usr/local/bin/fulgorart-cli /usr/local/bin/cli

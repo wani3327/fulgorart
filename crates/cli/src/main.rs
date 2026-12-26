@@ -1,7 +1,24 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use fulgorart_db::{Db, DbConfig};
+use fulgorart_db::Db;
 use fulgorart_storage::{R2Client, R2Config};
+
+// Keep CLI output usable by scripts even when the file filter suppresses it.
+macro_rules! report {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        println!("{message}");
+        tracing::info!(target: "progress", "{message}");
+    }};
+}
+
+macro_rules! report_error {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        eprintln!("{message}");
+        tracing::error!(target: "progress", "{message}");
+    }};
+}
 
 mod gallery_dl_tool;
 mod import;
@@ -19,6 +36,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Record downloader output from the Compose pipeline.
+    #[command(hide = true)]
+    WorkerLog,
     /// Process uploaded tag jobs with the local WD14 tagger
     TaggerTool(tagger_tool::Args),
     /// Import gallery-dl Pixiv JSON and downloaded files into the DB
@@ -32,30 +52,37 @@ enum Commands {
 }
 
 async fn connect_db() -> Result<Db> {
-    let db_config = DbConfig::from_env();
-    Db::connect(&db_config.path).await
+    Db::connect(&fulgorart_core::config::get().database_path()).await
 }
 
 async fn connect_r2() -> Result<R2Client> {
-    let r2_config = R2Config::from_env();
+    let r2_config = R2Config::from_config(&fulgorart_core::config::get().storage);
     R2Client::new(&r2_config).await
 }
 
 fn main() -> Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    let cli = Cli::parse();
+    let worker = match &cli.command {
+        Commands::WorkerLog => "gallery-dl",
+        Commands::Local(_) => "local",
+        Commands::GalleryDl(_) => "import",
+        Commands::TaggerTool(_) => "tagger",
+        Commands::RemoteTagger(_) => "remote-tagger",
+        Commands::Ingestor(_) => "ingestor",
+    };
+    fulgorart_core::logging::init(worker)?;
+    run_app(cli).inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
-async fn run_app() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .init();
-
-    let cli = Cli::parse();
+async fn run_app(cli: Cli) -> Result<()> {
     match cli.command {
+        Commands::WorkerLog => {
+            for line in std::io::stdin().lines() {
+                report!("{}", line?);
+            }
+        }
         Commands::TaggerTool(args) => {
             let db = connect_db().await?;
             let r2 = connect_r2().await?;
@@ -70,7 +97,9 @@ async fn run_app() -> Result<()> {
         Commands::Ingestor(args) => ingestor::run(args).await?,
         Commands::RemoteTagger(args) => {
             let db = connect_db().await?;
-            let job = remote_tagger_tool::CloudRunJob::from_env()?;
+            let job = remote_tagger_tool::CloudRunJob::from_config(
+                &fulgorart_core::config::get().tagger.cloud_run,
+            )?;
             remote_tagger_tool::run(args, &db, &job).await?
         }
     }

@@ -71,7 +71,7 @@ impl Summary {
         match result {
             Ok(ImportOutcome::Uploaded { image_id, key }) => {
                 self.uploaded += 1;
-                println!(
+                report!(
                     "uploaded path={} image_id={image_id} key={key}",
                     path.display()
                 );
@@ -81,28 +81,28 @@ impl Summary {
                 promoted: true,
             }) => {
                 self.promoted += 1;
-                println!("promoted path={} sha256={sha256}", path.display());
+                report!("promoted path={} sha256={sha256}", path.display());
             }
             Ok(ImportOutcome::Duplicate {
                 sha256,
                 promoted: false,
             }) => {
                 self.duplicates += 1;
-                println!("skipped_duplicate path={} sha256={sha256}", path.display());
+                report!("skipped_duplicate path={} sha256={sha256}", path.display());
             }
             Ok(ImportOutcome::Rejected(reason)) => {
                 self.rejected += 1;
-                eprintln!("rejected path={} reason={reason}", path.display());
+                report_error!("rejected path={} reason={reason}", path.display());
             }
             Err(error) => {
                 self.failed += 1;
-                eprintln!("failed path={} error={error:#}", path.display());
+                report_error!("failed path={} error={error:#}", path.display());
             }
         }
     }
 
     pub(crate) fn finish(&self) -> Result<()> {
-        println!(
+        report!(
             "uploaded={} duplicates={} promoted={} rejected={} failed={} no_metadata={} skipped_non_image={}",
             self.uploaded,
             self.duplicates,

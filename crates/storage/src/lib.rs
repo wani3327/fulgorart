@@ -17,12 +17,10 @@ pub struct R2Config {
 }
 
 impl R2Config {
-    pub fn from_env() -> Self {
+    pub fn from_config(storage: &fulgorart_core::config::Storage) -> Self {
         Self {
-            bucket: std::env::var("FULGORART_R2_BUCKET")
-                .unwrap_or_else(|_| "fulgorart-images".to_string()),
-            endpoint: std::env::var("FULGORART_R2_ENDPOINT")
-                .unwrap_or_else(|_| "https://example.r2.cloudflarestorage.com".to_string()),
+            bucket: storage.bucket.clone().unwrap_or_else(|| "fulgorart-images".into()),
+            endpoint: storage.endpoint.clone().unwrap_or_else(|| "https://example.r2.cloudflarestorage.com".into()),
             access_key_id: std::env::var("FULGORART_R2_ACCESS_KEY_ID").unwrap_or_default(),
             secret_access_key: std::env::var("FULGORART_R2_SECRET_ACCESS_KEY").unwrap_or_default(),
         }

@@ -13,30 +13,29 @@ fn output_dir_from_args(default_output_dir: &str) -> PathBuf {
 
 fn main() -> Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    run_app().inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
 async fn run_app() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .try_init()
-        .ok();
-
+    fulgorart_core::logging::init("ingestor")?;
     let output_dir = output_dir_from_args(
-        std::env::var("FULGORART_INGESTOR_OUTPUT_DIR")
-            .unwrap_or_else(|_| "./data/ingestor".to_string())
-            .as_str(),
+        fulgorart_core::config::get()
+            .ingest
+            .output_dir
+            .as_deref()
+            .unwrap_or("./data/ingestor"),
     );
 
     let mut posts = Vec::new();
     let pixiv = PixivAdapter::new(
         std::env::var("PIXIV_ACCESS_TOKEN")?.as_str(),
-        std::env::var("PIXIV_USER_ID").ok(),
+        fulgorart_core::config::get().ingest.pixiv.user_id.clone(),
     );
-    let x = XAdapter::new(XAppConfig::from_env(PathBuf::from("./data/x-token.json"))?)?;
+    let x = XAdapter::new(XAppConfig::from_config(
+        &fulgorart_core::config::get().ingest.x,
+        PathBuf::from("./data/x-token.json"),
+    )?)?;
 
     posts.extend(grab(&pixiv).await?);
     posts.extend(grab(&x).await?);

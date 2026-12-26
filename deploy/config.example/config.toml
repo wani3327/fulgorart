@@ -5,6 +5,12 @@ port = 3000 # match the container port in compose.yaml
 [database]
 path = "/data/fulgorart.db" # for local cargo runs use "./data/fulgorart.db"
 
+# Logs, upload locks and temporary files live next to the database.
+[logging]
+level = "info"
+retention_days = 7
+max_size_mib = 50
+
 [storage]
 bucket = "my-bucket"
 endpoint = "https://example.r2.cloudflarestorage.com"
@@ -30,7 +36,7 @@ local_batch_size = 20
 # These thresholds override local and remote WD14 defaults.
 # general_threshold = 0.35
 # character_threshold = 0.75
-# Native model paths. Container environment variables take precedence.
+# Optional model paths override the bundled model in containers.
 # model_path = "./models/wd14-convnext.onnx"
 # labels_path = "./models/selected_tags.csv"
 

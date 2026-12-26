@@ -196,7 +196,7 @@ Recommended canonical key:
 
 - Require authentication for web UI in private deployments.
 - Do not expose R2 credentials to clients.
-- Keep source credentials, local tagger config, and Cloud Run credentials outside `fulgorart-core` and scoped to the crates that use them.
+- Read application settings from the shared typed TOML configuration. Keep credentials outside TOML and use them only in the components that need them.
 
 ## 8. Observability
 
