@@ -25,9 +25,6 @@ services:
   cli:
     image: "jibago/fulgorart-cli:${FULGORART_CLI_TAG:-importer}"
     entrypoint: cli
-    environment:
-      - GDL_CONCURRENCY
-      - TAGGER_BATCH_SIZE
     profiles: ["tools"]
     volumes:
       - data:/data
@@ -40,10 +37,6 @@ services:
     image: jibago/fulgorart-gdl
     profiles: ["tools"]
     user: "${UID:-1000}:${GID:-1000}"
-    environment:
-      - PIXIV_BOOKMARKS_URL
-      - GDL_ARCHIVE
-      - GDL_ABORT_AFTER
     volumes:
       - <<: *settings
         target: /config/config.toml

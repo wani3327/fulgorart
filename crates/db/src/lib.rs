@@ -6,21 +6,9 @@ mod trash;
 pub use dashboard::SourceStats;
 pub use library::*;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
-
-#[derive(Debug, Clone)]
-pub struct DbConfig {
-    pub path: PathBuf,
-}
-
-impl DbConfig {
-    pub fn from_env() -> Self {
-        let path = fulgorart_core::config::database_path();
-        Self { path }
-    }
-}
 
 use sqlx::SqlitePool;
 use tracing::instrument;

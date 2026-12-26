@@ -6,6 +6,23 @@ compile_error!("The import feature requires a repository backend: sqlite or remo
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+// Keep CLI output usable by scripts even when the file filter suppresses it.
+macro_rules! report {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        println!("{message}");
+        tracing::info!(target: "progress", "{message}");
+    }};
+}
+
+macro_rules! report_error {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        eprintln!("{message}");
+        tracing::error!(target: "progress", "{message}");
+    }};
+}
+
 #[cfg(any(feature = "sqlite", feature = "remote"))]
 mod backend;
 #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
@@ -30,6 +47,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    #[command(hide = true)]
+    WorkerLog,
     /// Import media into the gallery
     #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
     #[command(subcommand)]
@@ -64,7 +83,7 @@ pub struct TagArgs {
     #[arg(long, required = !cfg!(any(feature = "sqlite", feature = "remote")), value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub input: Vec<String>,
 
-    /// Images to claim per batch (TAGGER_BATCH_SIZE)
+    /// Images to claim per batch
     #[cfg(any(feature = "sqlite", feature = "remote"))]
     #[arg(long, conflicts_with = "input", default_value_t = batch_default(),
           default_value_if("input", clap::builder::ArgPredicate::IsPresent, "20"),
@@ -81,19 +100,33 @@ pub struct TagArgs {
 // configured batch size as a default so it cannot conflict with --input.
 #[cfg(all(feature = "tag", any(feature = "sqlite", feature = "remote")))]
 fn batch_default() -> u32 {
-    std::env::var("TAGGER_BATCH_SIZE").map_or(20, |value| value.parse().unwrap_or(0))
+    let t = &fulgorart_core::config::get().tagger;
+    t.local_batch_size.or(t.batch_size).map_or(20, |v| v.get())
 }
 
 fn main() -> Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    let cli = Cli::parse();
+    let worker = match &cli.command {
+        Commands::WorkerLog => "gallery-dl",
+        #[cfg(feature = "import")]
+        Commands::Import(_) => "import",
+        #[cfg(feature = "tag")]
+        Commands::Tag(_) => "tag",
+    };
+    fulgorart_core::logging::init(worker)?;
+    run_app(cli).inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
-async fn run_app() -> Result<()> {
-    fulgorart_core::init_logging("warn");
-
-    match Cli::parse().command {
+async fn run_app(cli: Cli) -> Result<()> {
+    match cli.command {
+        Commands::WorkerLog => {
+            for line in std::io::stdin().lines() {
+                report!("{}", line?);
+            }
+            Ok(())
+        }
         #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
         Commands::Import(command) => match command {
             ImportCommand::GalleryDl(args) => gallery_dl_tool::run(args).await,

@@ -71,9 +71,7 @@ FROM runtime AS inference
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=assets /app/ /app/
-ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so \
-    WD14_MODEL_PATH=/app/wd-swinv2.onnx \
-    WD14_LABELS_PATH=/app/selected_tags.csv
+ENV ORT_DYLIB_PATH=/app/lib/libonnxruntime.so
 
 FROM tailscale/tailscale:stable AS tailscale
 FROM inference AS remote-tagger

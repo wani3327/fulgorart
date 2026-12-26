@@ -45,17 +45,22 @@ pub struct XAppConfig {
 }
 
 impl XAppConfig {
-    /// `FULGORART_X_CLIENT_ID` (required), `FULGORART_X_CLIENT_SECRET`,
-    /// `FULGORART_X_REDIRECT_URI`, `FULGORART_X_TOKEN_PATH` (else `default_token_path`).
-    pub fn from_env(default_token_path: PathBuf) -> Result<Self> {
+    pub fn from_config(
+        settings: &fulgorart_core::config::X,
+        default_token_path: PathBuf,
+    ) -> Result<Self> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Ok(Self {
             client_id: var("FULGORART_X_CLIENT_ID")
                 .context("FULGORART_X_CLIENT_ID must be set (OAuth 2.0 client ID of your X app)")?,
             client_secret: var("FULGORART_X_CLIENT_SECRET"),
-            redirect_uri: var("FULGORART_X_REDIRECT_URI")
+            redirect_uri: settings
+                .redirect_uri
+                .clone()
                 .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_owned()),
-            token_path: var("FULGORART_X_TOKEN_PATH")
+            token_path: settings
+                .token_path
+                .clone()
                 .map(PathBuf::from)
                 .unwrap_or(default_token_path),
         })

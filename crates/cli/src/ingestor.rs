@@ -5,7 +5,6 @@
 //! adapter, add a `Source` variant, and call `ingest` with it.
 
 use std::io::{self, BufRead as _, Write as _};
-use std::path::PathBuf;
 
 use crate::import::MediaStore;
 use anyhow::Result;
@@ -83,12 +82,8 @@ pub async fn run(args: Args) -> Result<()> {
 /// X app settings; the token file defaults to sitting next to the DB, so it
 /// lives in the same volume in Docker.
 fn x_config() -> Result<XAppConfig> {
-    let db_path = fulgorart_core::config::database_path();
-    let default_token_path = db_path
-        .parent()
-        .map(|dir| dir.join("x-token.json"))
-        .unwrap_or_else(|| PathBuf::from("x-token.json"));
-    XAppConfig::from_env(default_token_path)
+    let config = fulgorart_core::config::get();
+    XAppConfig::from_config(&config.ingest.x, config.data_dir().join("x-token.json"))
 }
 
 async fn x_login(config: &XAppConfig) -> Result<()> {
@@ -119,7 +114,7 @@ async fn x_login(config: &XAppConfig) -> Result<()> {
 async fn ingest_with(adapter: &dyn SourceAdapter, options: &IngestOptions) -> Result<()> {
     let backend = crate::backend::connect(options.dry_run).await?;
     let summary = ingest(adapter, backend.repo.as_ref(), &backend.storage, options).await?;
-    println!(
+    report!(
         "pages={} new_posts={} known_posts={} uploaded_images={} duplicate_images={} failed_images={}{}",
         summary.pages,
         summary.new_posts,
@@ -187,7 +182,7 @@ pub async fn ingest(
             summary.new_posts += 1;
 
             if options.dry_run {
-                println!(
+                report!(
                     "would_import post={} images={}",
                     post.source_post_url,
                     post.image_urls.len()
@@ -198,7 +193,7 @@ pub async fn ingest(
                 match import_image(adapter, db, store, post, index, url).await {
                     Ok(ImportOutcome::Uploaded { image_id, key }) => {
                         summary.uploaded += 1;
-                        println!(
+                        report!(
                             "uploaded post={} image_id={image_id} key={key}",
                             post.source_post_url
                         );
@@ -210,18 +205,18 @@ pub async fn ingest(
                         } else {
                             "skipped_duplicate"
                         };
-                        println!("{action} post={} sha256={sha256}", post.source_post_url);
+                        report!("{action} post={} sha256={sha256}", post.source_post_url);
                     }
                     Ok(ImportOutcome::Rejected(reason)) => {
                         summary.failed += 1;
-                        eprintln!(
+                        report_error!(
                             "image_rejected post={} index={index} reason={reason}",
                             post.source_post_url
                         );
                     }
                     Err(error) => {
                         summary.failed += 1;
-                        eprintln!(
+                        report_error!(
                             "image_failed post={} index={index} error={error:#}",
                             post.source_post_url
                         );

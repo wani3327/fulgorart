@@ -5,6 +5,7 @@ edition = "2021"
 autobins = false
 
 [dependencies]
+fulgorart-core = { path = "../core" }
 serde = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

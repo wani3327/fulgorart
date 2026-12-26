@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pull new Pixiv bookmarks into fulgorart, end to end:
 #   1. download: gallery-dl (fulgorart-gdl) fetches new bookmarks with a
-#      metadata sidecar per file, stopping after GDL_ABORT_AFTER files in a
+#      metadata sidecar per file, stopping after ingest.pixiv.abort_after files in a
 #      row that the archive says are already downloaded (bookmarks come newest
 #      first, so a routine run touches only the newest few)
 #   2. import:   `cli import gallery-dl --remove-imported` stores each file (dedup,
@@ -12,7 +12,8 @@ set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
 # one run at a time (e.g. a timer firing while a manual run is going)
-exec 9>"${TMPDIR:-/tmp}/fulgorart-ingest.lock" || exit 1
+mkdir -p gdl/state/locks || exit 1
+exec 9>gdl/state/locks/ingest.lock || exit 1
 flock -n 9 || { echo "another ingest is already running"; exit 0; }
 
 mkdir -p gdl/state gdl/staging gdl/cache || exit 1
@@ -20,8 +21,8 @@ status=0
 step() { echo "== $1 $(date -u +%FT%TZ)"; }
 
 step download
-docker compose run --rm -T gdl pixiv \
-  || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
+docker compose run --rm -T gdl pixiv 2>&1 | docker compose run --rm -T cli worker-log \
+  || { echo "downloader or logger exited $?; importing what was downloaded"; status=1; }
 
 step import
 docker compose run --rm -T cli import gallery-dl --remove-imported /staging \

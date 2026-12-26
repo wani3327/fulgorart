@@ -124,26 +124,34 @@ backend = "remote"
 endpoint = "https://gallery.example.ts.net"
 ```
 
-The endpoint is the server origin. Environment equivalents are
+The endpoint is the server origin. Legacy environment equivalents are
 `FULGORART_DB_BACKEND` and `FULGORART_DB_ENDPOINT`. SQLite is the default
 when compiled in. A remote-only build defaults to remote and needs an endpoint
 for database operations. The CLI allows HTTP for loopback development.
 
-### Overrides
+### Settings and precedence
 
-CLI flags take priority over the process environment, then `secrets.env`,
-then TOML, then built-in defaults. Without either new application file, native
-binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
-`FULGORART_PASSWORD` enable Basic Auth. The same aliases work for
-`FULGORART_WEB_PORT` and `FULGORART_PORT`.
+Application settings come from `config/config.toml`. Explicit CLI flags take
+priority for that invocation. Omitted keys use built-in defaults. Set
+`FULGORART_CONFIG_DIR` to select a different configuration directory.
+Credentials can come from the process environment or `secrets.env`, in that
+order. Both `FULGORART_WEB_PASSWORD` and `FULGORART_PASSWORD` enable Basic Auth.
+
+**Before upgrading**, check that `database.path` points to your existing
+database and copy any application overrides into TOML. In particular,
+`FULGORART_DB_PATH`, `GDL_CONCURRENCY`, `RUST_LOG` and `WD14_MODEL_PATH` no
+longer override TOML. Without a TOML file or explicit configuration directory,
+Rust binaries still support legacy environment settings, including standalone remote
+worker variables. Native runs load the old `.env` only when both configuration
+files are absent.
 
 - `ingest.concurrency` controls simultaneous gallery imports. Start at 1 on small hosts.
-- `ingest.decode_memory_mib` (or `FULGORART_DECODE_MEMORY_MIB`) sets a best-effort
+- `ingest.decode_memory_mib` sets a best-effort
   budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
   limits are left in place for retry. Total process memory also includes the
   thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
 - `tagger.batch_size` sets the queue batch size (1–100, default 20). Override it
-  with `TAGGER_BATCH_SIZE` or `--batch-size`. Remove the older `local_batch_size`
+  with `--batch-size`. Remove the older `local_batch_size`
   after copying its value to `batch_size` because it takes precedence during
   migration. The deprecated `[tagger.cloud_run]` table is ignored with a warning.
 - Configure thresholds, labels and model paths on each machine doing inference.
@@ -151,6 +159,43 @@ binaries still read legacy `.env`. Both `FULGORART_WEB_PASSWORD` and the older
   `FULGORART_X_CLIENT_SECRET` for confidential clients. Match your OAuth
   callback to `ingest.x.redirect_uri`. The token defaults to `x-token.json`
   beside the CLI database.
+
+### Data volume and logging
+
+The parent of `database.path` is the shared data directory. With Compose the
+existing named volume has the following layout.
+
+```text
+/data/
+  fulgorart.db
+  logs/fulgorart.log
+  locks/log.lock
+  tmp/
+```
+
+SQLite manages its own WAL and shared-memory files beside the database.
+FFmpeg uses `tmp/` for temporary files. SQLite leases coordinate imports and
+tag jobs. Old upload lock files are unused and left in place. The host Pixiv
+script keeps its own run lock in `gdl/state/locks/ingest.lock`.
+
+```toml
+[logging]
+level = "info"
+max_size_mib = 50
+```
+
+Local workers append timestamped events to the same file and retain console
+output. The Pixiv script forwards downloader output through the CLI. Remote workers write to their own local logs. Levels are `off`, `error`, `warn`, `info`, `debug`
+and `trace`. CLI summaries remain visible even when file logging is filtered.
+Workers rotate the log weekly at the first startup or write after Monday
+00:00 UTC, or sooner if the next entry would exceed the size limit.
+Archives remain until you remove them manually. The legacy
+`retention_days` setting is ignored. Monitor available disk space and keep the
+volume private because logs can contain filenames, URLs and error details.
+
+```bash
+docker compose exec web tail -F /data/logs/fulgorart.log
+```
 
 ### Ingest liked posts (`cli import ingestor <service>`)
 
@@ -209,7 +254,7 @@ Save grabbed liked images into a directory:
 
 ```bash
 cargo run --bin fulgorart-ingestor -- ./data/ingestor
-# or use FULGORART_INGESTOR_OUTPUT_DIR and omit the argument
+# or use ingest.output_dir and omit the argument
 ```
 
 The binary saves files under `<output-dir>/<source_type>/<source_post_id>/`.
@@ -238,8 +283,8 @@ exceeds 2048 pixels. Scores near a threshold may change for those images.
 Explicit inputs produce JSON Lines without database access. Queue flags are
 invalid in this mode. For `r2://` inputs, configure the R2 endpoint, bucket
 and access keys on the prediction machine. Native inference needs ONNX Runtime
-(`ORT_DYLIB_PATH`), a WD14 model (`WD14_MODEL_PATH`) and the matching labels
-(`WD14_LABELS_PATH`).
+(`ORT_DYLIB_PATH`), a WD14 model (`tagger.model_path`) and the matching labels
+(`tagger.labels_path`).
 
 Schedule `cli tag` independently using an external timer. For a scheduled
 container, see [Cloud Run and Tailscale setup](docs/cloud-worker.md).
@@ -398,9 +443,8 @@ Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 `cli import gallery-dl <dir> <dump.json>` still accepts a `gallery-dl -J` dump.
 
 The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
-Python's built-in `tomllib` inside the image. Host environment variables
-`PIXIV_BOOKMARKS_URL`, `GDL_ARCHIVE` and `GDL_ABORT_AFTER` override those
-settings. Only the migration helper requires host Python.
+Python's built-in `tomllib` inside the image. Set `bookmarks_url`, `archive`
+and `abort_after` there. Only the migration helper requires host Python.
 
 Run `docker compose run --rm gdl pixiv` to download only. Other arguments
 pass through to gallery-dl, for example `docker compose run --rm gdl --version`.

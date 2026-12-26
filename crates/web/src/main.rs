@@ -20,7 +20,7 @@ use axum::{
     Router,
 };
 use base64::Engine;
-use fulgorart_db::{Db, DbConfig};
+use fulgorart_db::Db;
 use fulgorart_storage::{R2Client, R2Config};
 use minijinja::{context, AutoEscape, Environment, Error, ErrorKind};
 use serde::Serialize;
@@ -36,16 +36,15 @@ struct WebConfig {
 }
 
 impl WebConfig {
-    fn from_env() -> Self {
+    fn from_config() -> Self {
         Self {
             password: std::env::var("FULGORART_WEB_PASSWORD")
                 .or_else(|_| std::env::var("FULGORART_PASSWORD"))
                 .ok(),
-            port: std::env::var("FULGORART_WEB_PORT")
-                .or_else(|_| std::env::var("FULGORART_PORT"))
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(3000),
+            port: fulgorart_core::config::get()
+                .web
+                .port
+                .map_or(3000, |n| n.get()),
         }
     }
 }
@@ -229,17 +228,18 @@ async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, Statu
 
 fn main() -> anyhow::Result<()> {
     fulgorart_core::config::load()?;
-    run_app()
+    run_app().inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
 }
 
 #[tokio::main]
 async fn run_app() -> anyhow::Result<()> {
-    fulgorart_core::init_logging("info");
-
-    let db_config = DbConfig::from_env();
-    let config = WebConfig::from_env();
-    let db = Db::connect(&db_config.path).await?;
-    let storage = R2Client::new(&R2Config::from_env()).await?;
+    fulgorart_core::logging::init("web")?;
+    let config = WebConfig::from_config();
+    let db = Db::connect(&fulgorart_core::config::get().database_path()).await?;
+    let storage = R2Client::new(&R2Config::from_config(
+        &fulgorart_core::config::get().storage,
+    ))
+    .await?;
 
     let state = AppState {
         db,

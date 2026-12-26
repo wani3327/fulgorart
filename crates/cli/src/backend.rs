@@ -19,12 +19,13 @@ pub async fn connect(_read_only: bool) -> Result<Backend> {
     } else {
         "remote"
     };
-    let backend = std::env::var("FULGORART_DB_BACKEND").unwrap_or_else(|_| default.into());
-    match backend.as_str() {
+    let config = fulgorart_core::config::get();
+    let backend = config.database.backend.as_deref().unwrap_or(default);
+    match backend {
         #[cfg(feature = "sqlite")]
         "sqlite" => {
-            use fulgorart_db::{Db, DbConfig};
-            let path = DbConfig::from_env().path;
+            use fulgorart_db::Db;
+            let path = config.database_path();
             let db = if _read_only {
                 Db::connect_read_only(&path).await?
             } else {
@@ -33,7 +34,10 @@ pub async fn connect(_read_only: bool) -> Result<Backend> {
             let storage = if _read_only {
                 None
             } else {
-                Some(R2Client::new(&fulgorart_storage::R2Config::from_env()).await?)
+                Some(
+                    R2Client::new(&fulgorart_storage::R2Config::from_config(&config.storage))
+                        .await?,
+                )
             };
             Ok(Backend {
                 repo: Arc::new(db),
@@ -42,7 +46,9 @@ pub async fn connect(_read_only: bool) -> Result<Backend> {
         }
         #[cfg(feature = "remote")]
         "remote" => Ok(Backend {
-            repo: Arc::new(crate::remote::RemoteRepository::from_env()?),
+            repo: Arc::new(crate::remote::RemoteRepository::from_config(
+                &config.database,
+            )?),
             storage: None,
         }),
         _ => bail!("database backend '{backend}' is unknown or disabled in this build"),

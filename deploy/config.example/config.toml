@@ -8,6 +8,11 @@ backend = "sqlite"
 # endpoint = "https://gallery.example.ts.net"
 path = "/data/fulgorart.db" # for local cargo runs use "./data/fulgorart.db"
 
+# Logs, the log lock and temporary files live next to the database.
+[logging]
+level = "info"
+max_size_mib = 50
+
 [storage]
 bucket = "my-bucket"
 endpoint = "https://example.r2.cloudflarestorage.com"
@@ -32,6 +37,6 @@ batch_size = 20 # cli tag, range 1..100
 # These thresholds override local and remote WD14 defaults.
 # general_threshold = 0.35
 # character_threshold = 0.75
-# Native model paths. Container environment variables take precedence.
+# Optional model paths override the bundled model in containers.
 # model_path = "./models/wd14-convnext.onnx"
 # labels_path = "./models/selected_tags.csv"

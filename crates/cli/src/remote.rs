@@ -13,9 +13,11 @@ pub struct RemoteRepository {
 }
 
 impl RemoteRepository {
-    pub fn from_env() -> Result<Self> {
+    pub fn from_config(database: &fulgorart_core::config::Database) -> Result<Self> {
         Self::new(
-            &env::var("FULGORART_DB_ENDPOINT")
+            database
+                .endpoint
+                .as_deref()
                 .context("remote database requires database.endpoint")?,
             env::var("FULGORART_WORKER_TOKEN").context("missing FULGORART_WORKER_TOKEN")?,
             env::var("FULGORART_WORKER_PROXY").ok().as_deref(),
