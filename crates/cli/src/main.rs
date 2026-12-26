@@ -47,8 +47,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    #[command(hide = true)]
-    WorkerLog,
     /// Import media into the gallery
     #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
     #[command(subcommand)]
@@ -108,7 +106,6 @@ fn main() -> Result<()> {
     fulgorart_core::config::load()?;
     let cli = Cli::parse();
     let worker = match &cli.command {
-        Commands::WorkerLog => "gallery-dl",
         #[cfg(feature = "import")]
         Commands::Import(_) => "import",
         #[cfg(feature = "tag")]
@@ -121,12 +118,6 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run_app(cli: Cli) -> Result<()> {
     match cli.command {
-        Commands::WorkerLog => {
-            for line in std::io::stdin().lines() {
-                report!("{}", line?);
-            }
-            Ok(())
-        }
         #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
         Commands::Import(command) => match command {
             ImportCommand::GalleryDl(args) => gallery_dl_tool::run(args).await,

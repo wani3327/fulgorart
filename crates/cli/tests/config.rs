@@ -121,8 +121,16 @@ async fn decode_budget_rejects_large_frames_before_claim_or_cleanup() {
 }
 
 #[test]
+fn worker_log_is_rejected_before_logging_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let result = cli(tmp.path()).arg("worker-log").output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(!tmp.path().join("logs").exists());
+}
+
+#[test]
+#[cfg(all(feature = "import", feature = "sqlite"))]
 fn workers_share_rotated_logs_and_keep_console_output() {
-    use std::io::Write;
     use std::process::Stdio;
     use std::time::{Duration, SystemTime};
     let tmp = tempfile::tempdir().unwrap();
@@ -145,32 +153,28 @@ fn workers_share_rotated_logs_and_keep_console_output() {
             .unwrap();
     }
 
-    let start = || {
+    fs::create_dir(root.join("stage")).unwrap();
+    let start = |dir: &Path| {
         cli(root)
-            .env("FULGORART_CONFIG_DIR", root)
+            .env("FULGORART_CONFIG_DIR", dir)
             .env("RUST_LOG", "off")
-            .arg("worker-log")
-            .stdin(Stdio::piped())
+            .args(["import", "gallery-dl", "stage"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let mut workers = [start(), start()];
-    for i in 0..20 {
-        for (id, child) in workers.iter_mut().enumerate() {
-            writeln!(child.stdin.as_mut().unwrap(), "item {id}-{i}").unwrap();
-        }
-    }
-    for child in workers {
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(
+        other.join("config.toml"),
+        "[database]\npath='data/other.db'\n[logging]\nmax_size_mib=1",
+    )
+    .unwrap();
+    for child in [start(root), start(&other)] {
         assert!(child.wait_with_output().unwrap().status.success());
     }
     let contents = fs::read_to_string(&active).unwrap();
-    assert_eq!(contents.lines().count(), 40);
-    for id in 0..2 {
-        for i in 0..20 {
-            assert!(contents.contains(&format!("item {id}-{i}\n")));
-        }
-    }
+    assert_eq!(contents.matches("uploaded=0 duplicates=0").count(), 2);
     assert!(unrelated.exists() && old_archive.exists());
     assert_eq!(fs::read_dir(&logs).unwrap().count(), 4);
 
@@ -179,11 +183,9 @@ fn workers_share_rotated_logs_and_keep_console_output() {
         "[database]\npath='data/site.db'\n[logging]\nlevel='warn'",
     )
     .unwrap();
-    let mut child = start();
-    writeln!(child.stdin.as_mut().unwrap(), "quiet").unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = start(root).wait_with_output().unwrap();
     assert!(out.status.success());
-    assert_eq!(out.stdout, b"quiet\n");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("uploaded=0 duplicates=0"));
     assert_eq!(fs::read_to_string(active).unwrap(), contents);
 }
 

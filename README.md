@@ -185,8 +185,14 @@ max_size_mib = 50
 ```
 
 Local workers append timestamped events to the same file and retain console
-output. The Pixiv script forwards downloader output through the CLI. Remote workers write to their own local logs. Levels are `off`, `error`, `warn`, `info`, `debug`
+output. Remote workers write to their own local logs. Levels are `off`, `error`, `warn`, `info`, `debug`
 and `trace`. CLI summaries remain visible even when file logging is filtered.
+
+The `gdl pixiv` preset copies combined downloader output to
+`deploy/gdl/state/logs/gallery-dl.log` on the host. It uses the same size limit
+and respects `level = "off"`. Other levels keep all downloader output. Direct
+gallery-dl commands pass through without logging.
+
 Workers rotate the log weekly at the first startup or write after Monday
 00:00 UTC, or sooner if the next entry would exceed the size limit.
 Archives remain until you remove them manually. The legacy
@@ -195,6 +201,8 @@ volume private because logs can contain filenames, URLs and error details.
 
 ```bash
 docker compose exec web tail -F /data/logs/fulgorart.log
+# From deploy/ on the host
+tail -F gdl/state/logs/gallery-dl.log
 ```
 
 ### Ingest liked posts (`cli import ingestor <service>`)

@@ -66,9 +66,7 @@ class DeploymentTests(unittest.TestCase):
                                         env=self.env | {"FAIL_STEP": step}, capture_output=True)
                 self.assertEqual(result.returncode, int(step != "none"))
                 calls = log.read_text().splitlines()
-                self.assertEqual(calls[-1], "compose run --rm -T cli import gallery-dl --remove-imported /staging")
-                self.assertCountEqual(calls, [
-                    "compose run --rm -T cli worker-log",
+                self.assertEqual(calls, [
                     "compose run --rm -T gdl pixiv",
                     "compose run --rm -T cli import gallery-dl --remove-imported /staging",
                 ])

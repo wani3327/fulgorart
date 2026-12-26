@@ -21,8 +21,8 @@ status=0
 step() { echo "== $1 $(date -u +%FT%TZ)"; }
 
 step download
-docker compose run --rm -T gdl pixiv 2>&1 | docker compose run --rm -T cli worker-log \
-  || { echo "downloader or logger exited $?; importing what was downloaded"; status=1; }
+docker compose run --rm -T gdl pixiv \
+  || { echo "gallery-dl exited $?; importing what was downloaded"; status=1; }
 
 step import
 docker compose run --rm -T cli import gallery-dl --remove-imported /staging \
