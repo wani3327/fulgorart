@@ -61,7 +61,6 @@ fn example_loads_and_invalid_settings_stop_before_import() {
         "[ingest]\ndecode_memory_mib = 0",
         "[tagger]\ngeneral_threshold = 1.2",
         "[logging]\nlevel = 'nonsense!'",
-        "[logging]\nretention_days = 0",
         "[logging]\nmax_size_mib = 0",
         "[web]\nprot = 80",
     ] {
@@ -142,9 +141,9 @@ fn workers_share_rotated_logs_and_keep_console_output() {
         .unwrap()
         .set_len(1024 * 1024)
         .unwrap();
-    let expired = logs.join("fulgorart-20200101T010203123456789.log");
+    let old_archive = logs.join("fulgorart-20200101T010203123456789.log");
     let unrelated = logs.join("fulgorart-personal.log");
-    for path in [&expired, &unrelated] {
+    for path in [&old_archive, &unrelated] {
         fs::File::create(path)
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(86400 * 3))
@@ -177,8 +176,8 @@ fn workers_share_rotated_logs_and_keep_console_output() {
             assert!(contents.contains(&format!("item {id}-{i}\n")));
         }
     }
-    assert!(unrelated.exists() && !expired.exists());
-    assert_eq!(fs::read_dir(&logs).unwrap().count(), 3);
+    assert!(unrelated.exists() && old_archive.exists());
+    assert_eq!(fs::read_dir(&logs).unwrap().count(), 4);
 
     fs::write(
         config,

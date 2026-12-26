@@ -8,7 +8,6 @@ path = "/data/fulgorart.db" # for local cargo runs use "./data/fulgorart.db"
 # Logs, upload locks and temporary files live next to the database.
 [logging]
 level = "info"
-retention_days = 7
 max_size_mib = 50
 
 [storage]

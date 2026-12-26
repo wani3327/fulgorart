@@ -127,7 +127,6 @@ script keeps its own run lock in `gdl/state/locks/ingest.lock`.
 ```toml
 [logging]
 level = "info"
-retention_days = 7
 max_size_mib = 50
 ```
 
@@ -136,7 +135,8 @@ output. The Pixiv script forwards downloader output through the CLI. Cloud Run
 builds use Cloud Logging. Levels are `off`, `error`, `warn`, `info`, `debug`
 and `trace`. CLI summaries remain visible even when file logging is filtered.
 At the next write after UTC midnight or the size threshold, the worker
-archives the log. Startup and rotation remove expired archives. Keep the
+archives the log. Archives remain until you remove them manually. The legacy
+`retention_days` setting is ignored. Monitor available disk space and keep the
 volume private because logs can contain filenames, URLs and error details.
 
 ```bash

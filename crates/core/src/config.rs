@@ -84,7 +84,9 @@ pub struct CloudRun {
 #[serde(default, deny_unknown_fields)]
 pub struct Logging {
     pub level: Option<String>,
-    pub retention_days: Option<NonZeroU32>,
+    // Accept configurations from before automatic cleanup was removed.
+    #[serde(rename = "retention_days")]
+    _legacy_retention_days: Option<u32>,
     pub max_size_mib: Option<NonZeroU32>,
 }
 
