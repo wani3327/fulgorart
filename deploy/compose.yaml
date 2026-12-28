@@ -49,5 +49,13 @@ services:
       - ./gdl/state:/state # download archives (what's already been downloaded)
       - ./gdl/staging:/staging # downloads waiting to be imported
 
+  manage:
+    image: jibago/fulgorart-manage
+    profiles: ["tools"]
+    volumes:
+      - data:/data:ro
+      - *settings
+      - *secrets
+
 volumes:
   data:

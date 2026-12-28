@@ -482,3 +482,30 @@ there to update (the image rebuilds on push to `main`).
 | `POST` | `/api/images/:id/tags` | Add tag `{"tag":"name"}` |
 | `DELETE` | `/api/images/:id/tags/:tag_id` | Remove tag |
 | `GET` | `/api/tags` | List all tags (`?q=search`) |
+
+### Update management scripts and audit R2
+
+For an existing installation, copy `deploy/pull-scripts.sh` beside compose.yaml
+once and merge the `manage` service from `deploy/compose.yaml`. Preserve local
+mounts, settings and UID/GID values. After the management image workflow succeeds,
+run these commands in the deployment directory.
+
+```sh
+./pull-scripts.sh
+docker compose run --rm -T manage
+docker compose run --rm -T manage --full
+```
+
+The first command pulls the management image and replaces the distributed
+host scripts (including itself, ingest-pixiv.sh and migrate-config.py).
+Keep local customizations elsewhere. It leaves Compose, credentials and data
+untouched. Add new host scripts to the Dockerfile COPY list and workflow paths.
+
+The quick audit checks active, completed assets against R2. It checks original
+length and compares SHA-256 when available. The size_only count includes
+objects without a usable full-object checksum. Both modes check thumbnails for
+existence and nonzero length. Use --full to stream every original through SHA-256.
+This incurs download traffic and writes no media files. Neither mode decodes media.
+Use --workers 1 on a busy host. Run during a quiet period to avoid reports
+from concurrent deletions. Exit codes are 0 for no detected issues, 1 for
+object problems and 2 for incomplete checks or setup errors.
