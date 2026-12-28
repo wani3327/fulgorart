@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-ENTRYPOINT = Path(__file__).resolve().with_name("tailscale-entrypoint.sh")
+ENTRYPOINT = Path(__file__).resolve().parents[1] / "crates/cli/tailscale-entrypoint.sh"
 STUB = """#!/usr/bin/env python3
 import os, signal, socket, sys
 from pathlib import Path

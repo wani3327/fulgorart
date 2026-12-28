@@ -26,8 +26,8 @@ Keep these files in `config/` next to `compose.yaml`. For native runs, use
 
 | File | Contents | Compose services |
 |---|---|---|
-| [config.toml](deploy/config.example/config.toml) | Web port, database backend, R2 location, crawler options and WD14 settings | web, cli, gdl |
-| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys, optional worker token and source credentials | web, cli |
+| [config.toml](deploy/config.example/config.toml) | Web port, database backend, R2 location, crawler options and WD14 settings | web, cli, gdl, audit |
+| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys, optional worker token and source credentials | web, cli, audit |
 | [gallery-dl.json](deploy/config.example/gallery-dl.json) | Native gallery-dl settings, refresh token and cookies | gdl only |
 
 Compose mounts each file read-only. Keep the actual files out of Git. The
@@ -463,21 +463,39 @@ there to update (the image rebuilds on push to `main`).
 
 ### Update management scripts and audit R2
 
-For an existing installation, copy `deploy/pull-scripts.sh` beside compose.yaml
-once and merge the `manage` service from `deploy/compose.yaml`. Preserve local
-mounts, settings and UID/GID values. After the management image workflow succeeds,
-run these commands in the deployment directory.
+Copy [pull-scripts.sh](deploy/pull-scripts.sh) into the deployment directory
+once. It uses Git and Docker Compose to fetch main from GitHub, validate Compose
+and install compose.yaml, audit.py, ingest-pixiv.sh and itself from one commit.
+For private repositories set `FULGORART_REPO=git@github.com:wani3327/fulgorart.git`
+with a configured read-only deploy key or configure Git HTTPS credentials.
+
+Keep host settings in compose.override.yaml. For example, to retain the full
+CLI and the downloader group on hoshiyomi, use
+
+```yaml
+services:
+  cli:
+    image: jibago/fulgorart-cli:latest
+  gdl:
+    user: "1000:1003"
+```
+
+Back up customized compose.yaml before the first update. After moving local
+settings into the override, use `./pull-scripts.sh --replace-compose` once if
+the updater reports a difference. It records the installed Compose checksum
+in .compose.sha256 to detect subsequent edits. Other managed scripts are
+overwritten. The updater leaves config/, gdl/, the override and data untouched.
 
 ```sh
 ./pull-scripts.sh
-docker compose run --rm -T manage
-docker compose run --rm -T manage --full
+docker compose --profile tools pull
+docker compose up -d web
+docker compose run --rm -T audit
+docker compose run --rm -T audit --full
 ```
 
-The first command pulls the management image and replaces the distributed
-host scripts (including itself and ingest-pixiv.sh).
-Keep local customizations elsewhere. It leaves Compose, credentials and data
-untouched. Add new host scripts to the Dockerfile COPY list and workflow paths.
+The audit uses the upstream uv Python container and inline dependencies
+with a read-only data mount. No custom management image or host Python is needed.
 
 The quick audit checks active, completed assets against R2. It checks original
 length and compares SHA-256 when available. The size_only count includes

@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["boto3==1.40.50", "python-dotenv==1.1.1"]
+# ///
 """Check active Fulgorart objects against SQLite without changing either store."""
 import argparse
 import base64
@@ -97,8 +101,8 @@ def main():
     from botocore.config import Config
     from dotenv import dotenv_values
 
-    settings = tomllib.loads(Path("/app/config/config.toml").read_text())
-    secrets = dotenv_values("/app/config/secrets.env", interpolate=False)
+    settings = tomllib.loads(Path("config/config.toml").read_text())
+    secrets = dotenv_values("config/secrets.env", interpolate=False)
     storage = settings["storage"]
     client = boto3.client(
         "s3", endpoint_url=storage["endpoint"], region_name="auto",

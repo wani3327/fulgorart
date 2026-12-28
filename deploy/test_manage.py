@@ -12,9 +12,9 @@ import unittest
 from unittest.mock import Mock
 
 if __package__:
-    from .manage.audit import audit
+    from .audit import audit
 else:
-    from manage.audit import audit
+    from audit import audit
 
 
 class AuditTests(unittest.TestCase):
@@ -71,13 +71,42 @@ class PullTests(unittest.TestCase):
     def test_update(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
-            script = shutil.copy(Path(__file__).with_name("pull-scripts.sh"), root)
-            (root / "host").mkdir()
-            (root / "host/ingest-pixiv.sh").write_text("new")
-            (root / "compose.yaml").write_text("local")
-            (root / "docker").write_text('#!/bin/sh\nif [ "$1" = run ]; then tar -C host -cf - .; fi\n')
+            repo = root / "repo"
+            source = repo / "deploy"
+            source.mkdir(parents=True)
+            for name in ("pull-scripts.sh", "audit.py", "compose.yaml", "ingest-pixiv.sh"):
+                shutil.copy(Path(__file__).with_name(name), source)
+            script = shutil.copy(source / "pull-scripts.sh", root)
+            (root / "docker").write_text('#!/bin/sh\nexit "$VALIDATION"\n')
             (root / "docker").chmod(0o700)
-            subprocess.run([script], check=True, env={"PATH": f"{root}:{os.defpath}"})
-            self.assertEqual((root / "ingest-pixiv.sh").read_text(), "new")
-            self.assertEqual((root / "compose.yaml").read_text(), "local")
+            env = dict(PATH=f"{root}:{os.defpath}", HOME=path, FULGORART_REPO=repo.as_uri())
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
+                                *args], cwd=repo, env=env, check=True, capture_output=True)
+
+            def pull(*args, status=0, validation=0):
+                result = subprocess.run([script, *args], env=dict(env, VALIDATION=str(validation)),
+                                        capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+
+            git("init", "-b", "main")
+            git("add", "deploy")
+            git("commit", "-m", "initial")
+            compose = root / "compose.yaml"
+            compose.write_text("local")
+            override = root / "compose.override.yaml"
+            override.write_text("private")
+            pull(status=1)
+            self.assertEqual(compose.read_text(), "local")
+            pull("--replace-compose")
+            self.assertEqual((root / "audit.py").read_bytes(), (source / "audit.py").read_bytes())
+            before = compose.read_text()
+            (source / "compose.yaml").write_text(before + "# updated\n")
+            git("commit", "-am", "update")
+            pull(validation=2, status=2)
+            self.assertEqual(compose.read_text(), before)
+            pull()
+            self.assertEqual(compose.read_bytes(), (source / "compose.yaml").read_bytes())
+            self.assertEqual(override.read_text(), "private")
             self.assertFalse(list(root.glob(".scripts.*")))
