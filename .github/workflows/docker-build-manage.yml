@@ -8,7 +8,6 @@ on:
       - "deploy/manage/**"
       - "deploy/test_manage.py"
       - "deploy/ingest-pixiv.sh"
-      - "deploy/migrate-config.py"
       - "deploy/pull-scripts.sh"
       - ".github/workflows/docker-build-manage.yml"
   workflow_dispatch:

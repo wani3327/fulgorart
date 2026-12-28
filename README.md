@@ -54,28 +54,6 @@ an existing gallery-dl login, copy your native JSON file to
 `config/gallery-dl.json`. The downloader runs as UID 1000 by default. Set
 its Compose `user` to the file owner's UID and GID if different.
 
-### Migrate an existing installation
-
-Use the new downloader, CLI and web images together with the matching Compose file and
-script. Back up local Compose customizations and preserve your existing
-volume, port bindings and downloader UID/GID. Run the migration in the
-directory containing the old `.env` and optional `ingest.env` before
-switching over. It requires Python 3.11+ and reads the current user's
-`~/.config/gallery-dl/config.json`.
-
-```bash
-python3 migrate-config.py
-# Review config/ privately, then install the updated deployment files and images.
-docker compose --profile tools config --quiet
-docker compose run --rm -T gdl --version
-```
-
-The helper accepts single-line literal settings and retains unrecognized
-environment assignments in `secrets.env`. It leaves the originals intact
-and refuses to overwrite an existing `config/`. Archive old env files outside
-the Compose directory after verification so Compose won't load stale overrides.
-Keep any host-specific Compose interpolation variables in the host environment.
-
 ### Upgrade and rollback
 
 1. Stop the old schedulers, importers, taggers and web server. Back up SQLite,
@@ -452,7 +430,7 @@ Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 
 The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
 Python's built-in `tomllib` inside the image. Set `bookmarks_url`, `archive`
-and `abort_after` there. Only the migration helper requires host Python.
+and `abort_after` there.
 
 Run `docker compose run --rm gdl pixiv` to download only. Other arguments
 pass through to gallery-dl, for example `docker compose run --rm gdl --version`.
@@ -497,7 +475,7 @@ docker compose run --rm -T manage --full
 ```
 
 The first command pulls the management image and replaces the distributed
-host scripts (including itself, ingest-pixiv.sh and migrate-config.py).
+host scripts (including itself and ingest-pixiv.sh).
 Keep local customizations elsewhere. It leaves Compose, credentials and data
 untouched. Add new host scripts to the Dockerfile COPY list and workflow paths.
 
