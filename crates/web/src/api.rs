@@ -220,6 +220,7 @@ pub async fn empty_trash(
                 state.storage.delete_media(&key).await?;
                 let mut cache = state.presigned_urls.write().await;
                 cache.remove(&fulgorart_storage::original_key(&key));
+                cache.remove(&fulgorart_storage::carousel_key(&key));
                 cache.remove(&fulgorart_storage::thumbnail_key(&key));
                 drop(cache);
                 state.db.finish_trash_delete(&key).await

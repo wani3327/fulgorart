@@ -261,6 +261,11 @@ pub fn original_key(key_base: &str) -> String {
     format!("{key_base}/original")
 }
 
+pub fn carousel_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
+    format!("{key_base}/carousel")
+}
+
 pub fn thumbnail_key(key_base: &str) -> String {
     let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/thumbnail")

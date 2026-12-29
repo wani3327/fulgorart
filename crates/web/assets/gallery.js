@@ -79,6 +79,13 @@
   const details = document.getElementById('details');
   const earlier = document.getElementById('earlier');
   const later = document.getElementById('later');
+  slides.addEventListener('error', event => {
+    const img = event.target;
+    if (img.dataset.fallback) {
+      img.src = img.dataset.fallback;
+      delete img.dataset.fallback;
+    }
+  }, true);
   let index = 0;
   let request;
   let drag;
@@ -121,7 +128,7 @@
       for (const slide of slides.children) slide.inert = true;
       select(0);
     } catch {
-      if (!controller.signal.aborted) position.textContent = 'Thumbnails unavailable';
+      if (!controller.signal.aborted) position.textContent = 'Previews unavailable';
     }
   });
 

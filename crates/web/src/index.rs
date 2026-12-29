@@ -19,6 +19,7 @@ const EAGER_IMAGE_COUNT: usize = 4;
 pub(crate) struct ImageCardView {
     pub(crate) id: i64,
     url: String,
+    carousel: Option<String>,
     /// Thumbnail size in px. Thumbnails keep the original's aspect ratio at
     /// THUMBNAIL_WIDTH wide, so the browser can reserve the card's height
     /// before the image arrives. `None` when the original size is unknown.
@@ -145,10 +146,26 @@ pub(crate) async fn thumbnail_url(state: &AppState, asset: &ImageAssetRow) -> St
     .await
 }
 
+pub(crate) async fn carousel_url(state: &AppState, asset: &ImageAssetRow) -> Option<String> {
+    if asset.content_type.starts_with("video/") {
+        return None;
+    }
+    Some(
+        resolve_image_url(
+            state,
+            &storage::carousel_key(&asset.s3_key_base),
+            "image/webp",
+            asset.filename.as_deref().unwrap_or("preview"),
+        )
+        .await,
+    )
+}
+
 pub(crate) async fn cards(
     state: &AppState,
     groups: &[ImageGroupRow],
     blur: bool,
+    use_carousel: bool,
 ) -> Vec<ImageCardView> {
     let mut cards = Vec::with_capacity(groups.len());
     for group in groups {
@@ -158,6 +175,11 @@ pub(crate) async fn cards(
         cards.push(ImageCardView {
             id: img.id,
             url,
+            carousel: if use_carousel {
+                carousel_url(state, img).await
+            } else {
+                None
+            },
             width,
             height,
             post_id: img.post_id,
@@ -174,8 +196,9 @@ async fn card_html(
     groups: &[ImageGroupRow],
     query: &GalleryQuery,
     eager_count: usize,
+    use_carousel: bool,
 ) -> Result<String, StatusCode> {
-    let images = cards(state, groups, query.blur).await;
+    let images = cards(state, groups, query.blur, use_carousel).await;
     render_template(
         "index_cards.html",
         context! {images, eager_count, suffix => query.suffix()?},
@@ -208,7 +231,7 @@ pub(crate) async fn get_index(
 ) -> Result<Html<String>, StatusCode> {
     query.prepare(&headers);
     let (groups, has_more) = gallery_page(&state, &query, 1, INDEX_PAGE_SIZE).await?;
-    let cards_html = card_html(&state, &groups, &query, EAGER_IMAGE_COUNT).await?;
+    let cards_html = card_html(&state, &groups, &query, EAGER_IMAGE_COUNT, false).await?;
     let sources = state.db.gallery_sources().await.map_err(internal)?;
     let artist = crate::artist::get(&state.db, query.filter.author.parse().ok()).await?;
     let (trash_ids, pending) = if query.filter.trash {
@@ -240,7 +263,7 @@ pub(crate) async fn get_index_cards(
     query.prepare(&headers);
     let size = query.per_page.unwrap_or(INDEX_PAGE_SIZE).clamp(1, 120);
     let (groups, has_more) = gallery_page(&state, &query, query.page.unwrap_or(1), size).await?;
-    let mut response = Html(card_html(&state, &groups, &query, 0).await?).into_response();
+    let mut response = Html(card_html(&state, &groups, &query, 0, false).await?).into_response();
     response.headers_mut().insert(
         header::HeaderName::from_static("x-has-more"),
         HeaderValue::from_static(if has_more { "true" } else { "false" }),
@@ -260,7 +283,7 @@ pub(crate) async fn get_post_cards(
         .gallery_post(&query.post_filter(), post_id)
         .await
         .map_err(internal)?;
-    card_html(&state, &groups, &query, 0).await.map(Html)
+    card_html(&state, &groups, &query, 0, true).await.map(Html)
 }
 
 pub(crate) async fn directory(

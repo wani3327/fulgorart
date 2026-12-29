@@ -1,4 +1,12 @@
 (() => {
+  for (const img of document.querySelectorAll('img[data-fallback]')) {
+    const fallback = () => {
+      img.onerror = null;
+      img.src = img.dataset.fallback;
+    };
+    img.onerror = fallback;
+    if (img.complete && !img.naturalWidth) fallback();
+  }
   const byId = id => document.getElementById(id);
   const player = byId('video-player');
   if (player) {
@@ -52,7 +60,7 @@
       return;
     }
     viewer.showModal();
-    image.src = original.src;
+    image.src = original.dataset.original;
     resize(1);
     if (native && document.fullscreenEnabled) {
       document.documentElement.requestFullscreen().catch(() => {});
