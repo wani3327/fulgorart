@@ -10,7 +10,8 @@
 {% if hidden %}
 <body>
 <main class="app-shell detail">
-  <a href="/">← Back to gallery</a>
+{% set active = "Trash" if trash else "Gallery" %}
+{% include "header.html" %}
   <h1>Hidden by your content limit</h1>
   <p class="app-subtitle">You can change the limit under Filters in the gallery.</p>
 </main>
@@ -26,6 +27,8 @@
   {% endfor %}
 {% endmacro %}
 <main class="app-shell detail">
+{% set active = "Trash" if trash else "Gallery" %}
+{% include "header.html" %}
   <header class="controls image-nav">
     <a id="back" href="/{{ suffix }}#resume">← Back to {{ "trash" if trash else "gallery" }}</a>
     <nav class="controls" aria-label="Search results">{{ adjacent(false) }}</nav>

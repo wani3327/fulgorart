@@ -1,0 +1,11 @@
+<header class="app-header">
+  <h1 class="app-title"><a href="/">FulgorArt</a></h1>
+  <nav class="controls" aria-label="Library">
+    <a href="/"{% if active == "Gallery" %} aria-current="page"{% endif %}>Gallery</a>
+    <a href="/artists"{% if active == "Artists" %} aria-current="page"{% endif %}>Artists</a>
+    <a href="/tags"{% if active == "Tags" %} aria-current="page"{% endif %}>Tags</a>
+    <a href="/?trash=1"{% if active == "Trash" %} aria-current="page"{% endif %}>Trash</a>
+    <a href="/review"{% if active == "Review tags" %} aria-current="page"{% endif %}>Review tags</a>
+    <a href="/dashboard"{% if active == "Dashboard" %} aria-current="page"{% endif %}>Dashboard</a>
+  </nav>
+</header>

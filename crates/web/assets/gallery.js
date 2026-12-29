@@ -105,9 +105,30 @@
       const start = heights.slice();
       const fragments = distribute(cards, heights, gap / width);
 
-      columnHeights[coverColumn] -= cardRatio(card) + CARD_GAP;
+      const delta = heights.map((height, i) => height - start[i]);
+      delta[coverColumn] -= cardRatio(card) + CARD_GAP;
+      // The first image occupies the original cover's slot.
+      function refold() {
+        cards[0].replaceWith(card);
+        for (const item of cards.slice(1)) item.remove();
+        delta.forEach((change, i) => { columnHeights[i] -= change; });
+        expanded.delete(card.dataset.postId);
+        cardCount -= cards.length - 1;
+        count.textContent = String(cardCount);
+        card.querySelector('a').focus({ preventScroll: true });
+        card.scrollIntoView({ block: 'nearest' });
+      }
+      for (const item of new Set([cards[0], cards.at(-1)])) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'fold-badge';
+        button.textContent = 'Fold';
+        button.setAttribute('aria-label', 'Fold post of ' + cards.length + ' items');
+        button.addEventListener('click', refold);
+        item.appendChild(button);
+      }
       for (let i = 0; i < columns.length; i++) {
-        columnHeights[i] += heights[i] - start[i];
+        columnHeights[i] += delta[i];
       }
       expanded.add(card.dataset.postId);
       card.replaceWith(fragments[coverColumn]);

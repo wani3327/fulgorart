@@ -161,9 +161,9 @@ fn internal(error: impl std::fmt::Debug) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
+async fn template_source(name: &str) -> Result<String, minijinja::Error> {
     let path = format!("{}/templates/{}", env!("CARGO_MANIFEST_DIR"), name);
-    let source = tokio::fs::read_to_string(FsPath::new(&path))
+    tokio::fs::read_to_string(FsPath::new(&path))
         .await
         .map_err(|error| {
             Error::new(
@@ -171,8 +171,16 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
                 format!("failed to read {path:?}"),
             )
             .with_source(error)
-        })?;
+        })
+}
 
+async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
+    let source = template_source(name).await?;
+    let header = if name != "index_cards.html" {
+        Some(template_source("header.html").await?)
+    } else {
+        None
+    };
     let mut environment = Environment::new();
     environment.set_auto_escape_callback(|name| {
         if name.ends_with(".html") {
@@ -192,6 +200,9 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
             Error::new(ErrorKind::InvalidOperation, "Missing review controls").with_source(e)
         })?;
         environment.add_template("review_controls.html", &controls)?;
+    }
+    if let Some(header) = &header {
+        environment.add_template("header.html", header)?;
     }
     environment.add_template(name, &source)?;
     environment.get_template(name)?.render(context)

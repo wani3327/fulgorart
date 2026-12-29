@@ -9,18 +9,8 @@
 </head>
 <body>
 <main class="app-shell library">
-<header class="app-header">
-  <div>
-    <a href="/">← Back to gallery</a>
-    <h1 class="app-title">{{ title }}</h1>
-  </div>
-  <nav class="controls" aria-label="Library">
-    <a href="/artists" {% if artists %}aria-current="page"{% endif %}>Artists</a>
-    <a href="/tags" {% if not artists %}aria-current="page"{% endif %}>Tags</a>
-    <a href="/?trash=1">Trash</a>
-    <a href="/dashboard">Dashboard</a>
-  </nav>
-</header>
+{% set active = title %}
+{% include "header.html" %}
 <form class="controls directory-search">
   <input type="search" name="q" aria-label="Search {{ title|lower }}" placeholder="Search {{ title|lower }}" value="{{ query.q }}"/>
   <select name="category" aria-label="{{ 'Website' if artists else 'Category' }}">
