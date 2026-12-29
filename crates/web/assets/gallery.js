@@ -180,7 +180,10 @@
   window.addEventListener('pagehide', remember);
   window.addEventListener('pageshow', event => {
     // A cached gallery can contain items just deleted, restored, or filtered out.
-    if (event.persisted) location.reload();
+    if (event.persisted) {
+      try { sessionStorage.setItem('gallery-back-reload', '1'); } catch {}
+      location.reload();
+    }
   });
 
   async function restore() {
@@ -189,12 +192,22 @@
       try { saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch {}
       history.replaceState(saved, '', location.pathname + location.search);
     }
+    const navigation = performance.getEntriesByType('navigation')[0];
+    let backReload = false;
+    try {
+      backReload = sessionStorage.getItem('gallery-back-reload') === '1';
+      sessionStorage.removeItem('gallery-back-reload');
+    } catch {}
+    if (navigation?.type === 'reload' && !saved) {
+      try { saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch {}
+    }
+    const restoreExpanded = navigation?.type !== 'reload' || backReload;
     if (saved) {
       showFilters(saved.panel);
       while (nextPage < saved.nextPage && hasMore) {
         if (!await loadMore()) break;
       }
-      for (const post of saved.expanded) {
+      for (const post of restoreExpanded ? (saved.expanded || []) : []) {
         const card = gallery.querySelector('.folded[data-post-id="' + CSS.escape(post) + '"]');
         if (card) await unfold(card);
       }

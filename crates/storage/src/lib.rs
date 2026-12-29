@@ -1,5 +1,7 @@
 mod local;
 pub use local::MediaStorage;
+mod audit;
+pub use audit::Check;
 mod signed;
 pub use signed::download_signed;
 #[cfg(feature = "preview")]

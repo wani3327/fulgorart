@@ -22,7 +22,11 @@ pub enum Event {
 tokio::task_local! { pub(crate) static CURRENT: Arc<Session>; }
 
 pub async fn execute(session: Session, command: crate::Commands) -> anyhow::Result<()> {
-    CURRENT.scope(Arc::new(session), crate::run(command)).await
+    let status = CURRENT
+        .scope(Arc::new(session), crate::run(command))
+        .await?;
+    anyhow::ensure!(status == std::process::ExitCode::SUCCESS, "Command failed");
+    Ok(())
 }
 
 pub(crate) fn emit(event: Event) -> bool {

@@ -1,6 +1,7 @@
 mod api;
 mod artist;
 mod index;
+mod recognition;
 mod viewer;
 mod worker;
 
@@ -126,34 +127,35 @@ async fn check_auth(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
     next: Next,
-) -> Result<Response, StatusCode> {
-    if let Some(expected_password) = &state.config.password {
-        let auth_header = req
+) -> Response {
+    if let Some(expected) = &state.config.password {
+        let credentials = req
             .headers()
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok());
-
-        match auth_header {
-            Some(header) if header.starts_with("Basic ") => {
-                let encoded = &header[6..];
-                let decoded = base64::engine::general_purpose::STANDARD
+            .get(header::AUTHORIZATION)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.strip_prefix("Basic "))
+            .and_then(|encoded| {
+                base64::engine::general_purpose::STANDARD
                     .decode(encoded)
-                    .map_err(|_| StatusCode::UNAUTHORIZED)?;
-                let credentials =
-                    String::from_utf8(decoded).map_err(|_| StatusCode::UNAUTHORIZED)?;
-                let mut parts = credentials.splitn(2, ':');
-                let _user = parts.next().unwrap_or("");
-                let pass = parts.next().unwrap_or("");
-                if pass == expected_password {
-                    return Ok(next.run(req).await);
-                }
-                Err(StatusCode::UNAUTHORIZED)
-            }
-            _ => Err(StatusCode::UNAUTHORIZED),
+                    .ok()
+            })
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let password = credentials
+            .as_deref()
+            .and_then(|value| value.split_once(':'))
+            .map(|(_, pass)| pass);
+        if password != Some(expected.as_str()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    header::WWW_AUTHENTICATE,
+                    r#"Basic realm="FulgorArt", charset="UTF-8""#,
+                )],
+            )
+                .into_response();
         }
-    } else {
-        Ok(next.run(req).await)
     }
+    next.run(req).await
 }
 
 fn internal(error: impl std::fmt::Debug) -> StatusCode {
@@ -181,6 +183,18 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
             AutoEscape::None
         }
     });
+    let controls;
+    if matches!(name, "image.html" | "review.html") {
+        controls = tokio::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/templates/review_controls.html"
+        ))
+        .await
+        .map_err(|e| {
+            Error::new(ErrorKind::InvalidOperation, "Missing review controls").with_source(e)
+        })?;
+        environment.add_template("review_controls.html", &controls)?;
+    }
     environment.add_template(name, &source)?;
     environment.get_template(name)?.render(context)
 }
@@ -215,7 +229,7 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, St
 }
 
 async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, StatusCode> {
-    if !matches!(name.as_str(), "gallery.js" | "viewer.js") {
+    if !matches!(name.as_str(), "gallery.js" | "viewer.js" | "review.js") {
         return Err(StatusCode::NOT_FOUND);
     }
     let path = FsPath::new(env!("CARGO_MANIFEST_DIR"))
@@ -319,6 +333,21 @@ fn router(state: AppState, workers: Router<AppState>) -> Router {
         .route("/tags", get(index::directory))
         .route("/artists", get(index::directory))
         .route("/image/:id", get(viewer::image))
+        .route("/review", get(recognition::review))
+        .route(
+            "/api/images/:id/reference",
+            post(recognition::set_reference).delete(recognition::remove_reference),
+        )
+        .route(
+            "/api/images/:id/suggestions/:tag",
+            post(recognition::decide),
+        )
+        .route("/api/worker/images", get(recognition::manifest))
+        .route(
+            "/api/worker/images/:id/original",
+            get(recognition::original),
+        )
+        .route("/api/worker/images/:id/results", post(recognition::results))
         .route("/api/images", get(api::list_images))
         .route("/api/trash", delete(api::empty_trash))
         .route(
@@ -419,5 +448,31 @@ mod tests {
             cached.get("key").map(|c| c.url.as_str()),
             Some(url.as_str())
         );
+    }
+    #[tokio::test]
+    async fn worker_manifest_requires_an_enabled_password() {
+        let state = test_state().await;
+        let response = recognition::manifest(
+            State(state),
+            axum::extract::Query(recognition::Page::default()),
+        )
+        .await;
+        assert!(matches!(response, Err(StatusCode::FORBIDDEN)));
+    }
+
+    #[tokio::test]
+    async fn review_groups_matching_sources_and_escapes_names() {
+        let suggestions = ["pixiv", "ccip"].map(|source| {
+            context! {
+                tag_id => 8, name => "<mika>", source, score => Some(0.95),
+            }
+        });
+        let items = [context! { card => context!{ id => 42, url => "/image" }, suggestions }];
+        let html = render_template("review.html", context! {items, references => false})
+            .await
+            .unwrap();
+        assert!(html.contains("&lt;mika&gt;"));
+        assert!(html.contains("ccip") && html.contains("pixiv"));
+        assert_eq!(html.matches("data-choice=\"accept\"").count(), 1);
     }
 }

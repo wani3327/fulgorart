@@ -77,7 +77,7 @@ FROM tailscale/tailscale:stable AS tailscale
 FROM inference AS remote-tagger
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY --from=build-remote /app/target/release/fulgorart-cli /usr/local/bin/
-COPY --chmod=755 deploy/tailscale-entrypoint.sh /usr/local/bin/
+COPY --chmod=755 crates/cli/tailscale-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/tailscale-entrypoint.sh"]
 CMD ["tag"]
 

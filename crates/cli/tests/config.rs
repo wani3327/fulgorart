@@ -174,6 +174,16 @@ fn workers_share_rotated_logs_and_keep_console_output() {
         assert!(child.wait_with_output().unwrap().status.success());
     }
     let contents = fs::read_to_string(&active).unwrap();
+    assert_eq!(
+        contents
+            .matches("CLI started command=\"import gallery-dl\"")
+            .count(),
+        2
+    );
+    assert!(contents
+        .lines()
+        .filter(|line| line.contains("CLI started"))
+        .all(|line| !line.contains("stage")));
     assert_eq!(contents.matches("uploaded=0 duplicates=0").count(), 2);
     assert!(unrelated.exists() && old_archive.exists());
     assert_eq!(fs::read_dir(&logs).unwrap().count(), 4);

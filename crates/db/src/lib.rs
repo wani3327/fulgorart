@@ -1,3 +1,4 @@
+pub mod recognition;
 mod worker;
 pub type SqliteRepository = Db;
 mod dashboard;
@@ -641,34 +642,6 @@ impl Db {
 
     // ---- ImageTag ----
 
-    pub async fn insert_image_tag(
-        &self,
-        image_id: i64,
-        tag_id: i64,
-        source: &str,
-        score: Option<f64>,
-    ) -> Result<ImageTagRow> {
-        Ok(sqlx::query_as(
-            "INSERT INTO image_tag (image_id, tag_id, source, score) VALUES (?, ?, ?, ?)
-             ON CONFLICT(image_id, tag_id) DO UPDATE SET source = excluded.source, score = excluded.score RETURNING *"
-        )
-        .bind(image_id)
-        .bind(tag_id)
-        .bind(source)
-        .bind(score)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
-    pub async fn delete_image_tag(&self, image_id: i64, tag_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM image_tag WHERE image_id = ? AND tag_id = ?")
-            .bind(image_id)
-            .bind(tag_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub async fn get_image_tags(&self, image_id: i64) -> Result<Vec<TagRow>> {
         let rows = sqlx::query_as::<_, TagRow>(
             "SELECT t.* FROM tag t
@@ -746,6 +719,26 @@ impl Db {
                 s3_key_base,
             })
             .collect())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct AuditAsset {
+    pub id: i64,
+    pub s3_key_base: String,
+    pub file_size: i64,
+    pub sha256: String,
+}
+
+impl Db {
+    /// Release the read transaction before making any network requests.
+    pub async fn audit_assets(&self) -> Result<Vec<AuditAsset>> {
+        Ok(sqlx::query_as(
+            "SELECT id, s3_key_base, file_size, sha256 FROM image_asset
+            WHERE deleted_at IS NULL AND upload_expires_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
 

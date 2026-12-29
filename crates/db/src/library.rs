@@ -72,7 +72,7 @@ pub struct DirectoryEntry {
 // Use the most restrictive rating if an image has multiple labels.
 // Unknown ratings (-1) are excluded when a content limit is set.
 // Visit the handful of rating tags first and probe the image/tag unique index.
-const RATING: &str = "COALESCE((
+pub(crate) const RATING: &str = "COALESCE((
     SELECT MAX(CASE t.name WHEN 'explicit' THEN 3 WHEN 'questionable' THEN 2
                WHEN 'sensitive' THEN 1 WHEN 'general' THEN 0 END)
       FROM tag t CROSS JOIN image_tag it ON it.tag_id = t.id
@@ -369,6 +369,7 @@ impl Db {
     }
 
     pub async fn add_manual_tag(&self, image: i64, tag: i64) -> Result<()> {
+        let mut tx = self.writer().await?;
         // Adding an existing prediction must not erase its source and score.
         sqlx::query(
             "INSERT INTO image_tag (image_id,tag_id,source) VALUES (?,?,'manual')
@@ -376,8 +377,10 @@ impl Db {
         )
         .bind(image)
         .bind(tag)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        crate::recognition::confirm(&mut tx, image, tag).await?;
+        tx.commit().await?;
         Ok(())
     }
 

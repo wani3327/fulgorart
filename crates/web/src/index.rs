@@ -17,7 +17,7 @@ const EAGER_IMAGE_COUNT: usize = 4;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ImageCardView {
-    id: i64,
+    pub(crate) id: i64,
     url: String,
     /// Thumbnail size in px. Thumbnails keep the original's aspect ratio at
     /// THUMBNAIL_WIDTH wide, so the browser can reserve the card's height
@@ -95,7 +95,7 @@ impl GalleryQuery {
     }
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, key: &str) -> &'a str {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, key: &str) -> &'a str {
     headers
         .get_all(header::COOKIE)
         .iter()

@@ -1,7 +1,7 @@
 # Scheduled tagging over Tailscale
 
 Use the remote tagger image for a one-shot queue worker. The image runs
-`tailscale-entrypoint.sh` with `tag` by default. The same entrypoint works on
+`crates/cli/tailscale-entrypoint.sh` with `tag` by default. The same entrypoint works on
 any host with an outbound internet connection, the CLI and Tailscale binaries.
 
 ## Private networking

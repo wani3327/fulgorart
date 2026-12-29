@@ -54,7 +54,7 @@ middleware, including byte ranges for videos. Remote worker routes require R2.
 ### Storage compatibility
 
 Omitting `storage.backend` keeps the existing R2 behavior. Set it to `"r2"`
-to select R2 explicitly. Migration 009 records the library location on first
+to select R2 explicitly. Migration 010 records the library location on first
 use, using the canonical local path or the R2 endpoint and bucket.
 Use the same location in each process. Existing libraries containing media
 must open with their original R2 settings. A different location requires a
@@ -62,6 +62,10 @@ separate database. Changing settings does not copy or synchronize libraries.
 Stop old writers and back up the database and media before upgrading.
 
 For Android setup, sharing, tagging and APK builds see the [Android guide](android/README.md).
+
+## Optional desktop recognition
+
+[Set up the desktop worker](worker/README.md) to map Pixiv tags, run PixAI v1.0 alongside WD14 and match character references with CCIP. The web UI has a **Review tags** queue and per-image reference controls. Models and cached vectors stay on your desktop.
 
 ## Configuration
 
@@ -97,28 +101,6 @@ Replace the placeholders in all three files. For the Pixiv pipeline, set
 an existing gallery-dl login, copy your native JSON file to
 `config/gallery-dl.json`. The downloader runs as UID 1000 by default. Set
 its Compose `user` to the file owner's UID and GID if different.
-
-### Migrate an existing installation
-
-Use the new downloader, CLI and web images together with the matching Compose file and
-script. Back up local Compose customizations and preserve your existing
-volume, port bindings and downloader UID/GID. Run the migration in the
-directory containing the old `.env` and optional `ingest.env` before
-switching over. It requires Python 3.11+ and reads the current user's
-`~/.config/gallery-dl/config.json`.
-
-```bash
-python3 migrate-config.py
-# Review config/ privately, then install the updated deployment files and images.
-docker compose --profile tools config --quiet
-docker compose run --rm -T gdl --version
-```
-
-The helper accepts single-line literal settings and retains unrecognized
-environment assignments in `secrets.env`. It leaves the originals intact
-and refuses to overwrite an existing `config/`. Archive old env files outside
-the Compose directory after verification so Compose won't load stale overrides.
-Keep any host-specific Compose interpolation variables in the host environment.
 
 ### Upgrade and rollback
 
@@ -496,7 +478,7 @@ Pixiv is mapped exactly; other gallery-dl sites get a best-effort mapping.
 
 The downloader reads `[ingest.pixiv]` from the read-only TOML mount using
 Python's built-in `tomllib` inside the image. Set `bookmarks_url`, `archive`
-and `abort_after` there. Only the migration helper requires host Python.
+and `abort_after` there.
 
 Run `docker compose run --rm gdl pixiv` to download only. Other arguments
 pass through to gallery-dl, for example `docker compose run --rm gdl --version`.
@@ -526,3 +508,47 @@ there to update (the image rebuilds on push to `main`).
 | `POST` | `/api/images/:id/tags` | Add tag `{"tag":"name"}` |
 | `DELETE` | `/api/images/:id/tags/:tag_id` | Remove tag |
 | `GET` | `/api/tags` | List all tags (`?q=search`) |
+
+### Update management scripts and audit R2
+
+Copy [pull-scripts.sh](deploy/pull-scripts.sh) into the deployment directory
+once. It uses Git and Docker Compose to fetch main from GitHub, validate Compose
+and install compose.yaml, ingest-pixiv.sh and itself from one commit.
+For private repositories set `FULGORART_REPO=git@github.com:wani3327/fulgorart.git`
+with a configured read-only deploy key or configure Git HTTPS credentials.
+
+Keep host settings in compose.override.yaml. For example, to retain the full
+CLI and the downloader group on hoshiyomi, use
+
+```yaml
+services:
+  cli:
+    image: jibago/fulgorart-cli:latest
+  gdl:
+    user: "1000:1003"
+```
+
+Back up customized compose.yaml before the first update. After moving local
+settings into the override, use `./pull-scripts.sh --replace-compose` once if
+the updater reports a difference. It records the installed Compose checksum
+in .compose.sha256 to detect subsequent edits. Other managed scripts are
+overwritten. The updater leaves config/, gdl/, the override and data untouched.
+
+```sh
+./pull-scripts.sh
+docker compose --profile tools pull
+docker compose up -d web
+docker compose run --rm -T cli audit
+docker compose run --rm -T cli audit --full
+```
+
+The importer and full CLI images include the native `audit` command. It opens SQLite read-only.
+
+The quick audit checks active, completed assets against R2. It checks original
+length and compares SHA-256 when available. The size_only count includes
+objects without a usable full-object checksum. Both modes check thumbnails for
+existence and nonzero length. Use --full to stream every original through SHA-256.
+This incurs download traffic and writes no media files. Neither mode decodes media.
+Use --workers 1 on a busy host. Run during a quiet period to avoid reports
+from concurrent deletions. Exit codes are 0 for no detected issues, 1 for
+object problems and 2 for incomplete checks or setup errors.
