@@ -749,6 +749,26 @@ impl Db {
     }
 }
 
+#[derive(sqlx::FromRow)]
+pub struct AuditAsset {
+    pub id: i64,
+    pub s3_key_base: String,
+    pub file_size: i64,
+    pub sha256: String,
+}
+
+impl Db {
+    /// Release the read transaction before making any network requests.
+    pub async fn audit_assets(&self) -> Result<Vec<AuditAsset>> {
+        Ok(sqlx::query_as(
+            "SELECT id, s3_key_base, file_size, sha256 FROM image_asset
+            WHERE deleted_at IS NULL AND upload_expires_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

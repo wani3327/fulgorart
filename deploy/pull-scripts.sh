@@ -7,7 +7,7 @@ repo=${FULGORART_REPO:-https://github.com/wani3327/fulgorart.git}
 stage=$(mktemp -d .scripts.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 git clone --quiet --depth 1 --filter=blob:none --no-checkout --branch main -- "$repo" "$stage/repo"
-files=(compose.yaml audit.py ingest-pixiv.sh pull-scripts.sh)
+files=(compose.yaml ingest-pixiv.sh pull-scripts.sh)
 git -C "$stage/repo" checkout -q HEAD -- "${files[@]/#/deploy/}"
 src=$stage/repo/deploy
 for file in "${files[@]}"; do

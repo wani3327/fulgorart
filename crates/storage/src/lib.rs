@@ -1,3 +1,5 @@
+mod audit;
+pub use audit::Check;
 mod signed;
 pub use signed::download_signed;
 #[cfg(feature = "preview")]

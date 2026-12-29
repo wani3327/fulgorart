@@ -23,6 +23,8 @@ macro_rules! report_error {
     }};
 }
 
+#[cfg(all(feature = "sqlite", feature = "import"))]
+mod audit;
 #[cfg(any(feature = "sqlite", feature = "remote"))]
 mod backend;
 #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
@@ -47,6 +49,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Verify active SQLite assets against R2
+    #[cfg(all(feature = "sqlite", feature = "import"))]
+    Audit(audit::Args),
     /// Import media into the gallery
     #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
     #[command(subcommand)]
@@ -102,10 +107,12 @@ fn batch_default() -> u32 {
     t.local_batch_size.or(t.batch_size).map_or(20, |v| v.get())
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
     fulgorart_core::config::load()?;
     let cli = Cli::parse();
     let worker = match &cli.command {
+        #[cfg(all(feature = "sqlite", feature = "import"))]
+        Commands::Audit(_) => "audit",
         #[cfg(feature = "import")]
         Commands::Import(_) => "import",
         #[cfg(feature = "tag")]
@@ -116,8 +123,15 @@ fn main() -> Result<()> {
 }
 
 #[tokio::main]
-async fn run_app(cli: Cli) -> Result<()> {
+async fn run_app(cli: Cli) -> Result<std::process::ExitCode> {
     match cli.command {
+        #[cfg(all(feature = "sqlite", feature = "import"))]
+        Commands::Audit(args) => {
+            return Ok(audit::run(args).await.unwrap_or_else(|err| {
+                report_error!("audit failed: {err:#}");
+                std::process::ExitCode::from(2)
+            }))
+        }
         #[cfg(all(feature = "import", any(feature = "sqlite", feature = "remote")))]
         Commands::Import(command) => match command {
             ImportCommand::GalleryDl(args) => gallery_dl_tool::run(args).await,
@@ -126,7 +140,8 @@ async fn run_app(cli: Cli) -> Result<()> {
         },
         #[cfg(feature = "tag")]
         Commands::Tag(args) => tagger_tool::run(args).await,
-    }
+    }?;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
@@ -140,6 +155,10 @@ mod tests {
         let help = Cli::command().render_help().to_string();
         assert_eq!(help.contains("  import "), cfg!(feature = "import"));
         assert_eq!(help.contains("  tag "), cfg!(feature = "tag"));
+        assert_eq!(
+            help.contains("  audit "),
+            cfg!(all(feature = "sqlite", feature = "import"))
+        );
         for legacy in [
             "local",
             "gallery-dl",

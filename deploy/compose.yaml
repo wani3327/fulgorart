@@ -49,16 +49,5 @@ services:
       - ./gdl/state:/state # download archives (what's already been downloaded)
       - ./gdl/staging:/staging # downloads waiting to be imported
 
-  audit:
-    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-    working_dir: /app
-    entrypoint: ["uv", "run", "--no-project", "/app/audit.py"]
-    profiles: ["tools"]
-    volumes:
-      - ./audit.py:/app/audit.py:ro
-      - data:/data:ro
-      - *settings
-      - *secrets
-
 volumes:
   data:

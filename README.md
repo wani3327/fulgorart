@@ -26,8 +26,8 @@ Keep these files in `config/` next to `compose.yaml`. For native runs, use
 
 | File | Contents | Compose services |
 |---|---|---|
-| [config.toml](deploy/config.example/config.toml) | Web port, database backend, R2 location, crawler options and WD14 settings | web, cli, gdl, audit |
-| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys, optional worker token and source credentials | web, cli, audit |
+| [config.toml](deploy/config.example/config.toml) | Web port, database backend, R2 location, crawler options and WD14 settings | web, cli, gdl |
+| [secrets.env](deploy/config.example/secrets.env) | Web password, R2 keys, optional worker token and source credentials | web, cli |
 | [gallery-dl.json](deploy/config.example/gallery-dl.json) | Native gallery-dl settings, refresh token and cookies | gdl only |
 
 Compose mounts each file read-only. Keep the actual files out of Git. The
@@ -465,7 +465,7 @@ there to update (the image rebuilds on push to `main`).
 
 Copy [pull-scripts.sh](deploy/pull-scripts.sh) into the deployment directory
 once. It uses Git and Docker Compose to fetch main from GitHub, validate Compose
-and install compose.yaml, audit.py, ingest-pixiv.sh and itself from one commit.
+and install compose.yaml, ingest-pixiv.sh and itself from one commit.
 For private repositories set `FULGORART_REPO=git@github.com:wani3327/fulgorart.git`
 with a configured read-only deploy key or configure Git HTTPS credentials.
 
@@ -490,12 +490,11 @@ overwritten. The updater leaves config/, gdl/, the override and data untouched.
 ./pull-scripts.sh
 docker compose --profile tools pull
 docker compose up -d web
-docker compose run --rm -T audit
-docker compose run --rm -T audit --full
+docker compose run --rm -T cli audit
+docker compose run --rm -T cli audit --full
 ```
 
-The audit uses the upstream uv Python container and inline dependencies
-with a read-only data mount. No custom management image or host Python is needed.
+The importer and full CLI images include the native `audit` command. It opens SQLite read-only.
 
 The quick audit checks active, completed assets against R2. It checks original
 length and compares SHA-256 when available. The size_only count includes

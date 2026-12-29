@@ -19,6 +19,7 @@ fulgorart-core = { path = "../core" }
 reqwest = { version = "0.13", features = ["stream"] }
 tokio-util = { version = "0.7", features = ["io"] }
 hex = "0.4"
+sha2 = "0.10"
 
 [features]
 default = ["preview"]
@@ -27,4 +28,3 @@ preview = ["dep:image", "dep:webp", "dep:jpeg-decoder", "dep:png"]
 [dev-dependencies]
 tempfile = "3"
 axum = "0.7"
-sha2 = "0.10"
