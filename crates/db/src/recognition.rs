@@ -1,6 +1,6 @@
 //! The web server stores labels, decisions and reference IDs. Model inference
 //! and the feature index belong to the desktop worker.
-use crate::{Db, ImageAssetRow, StoredJson};
+use crate::{Db, ImageGroupRow, StoredJson};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -106,6 +106,10 @@ async fn manual(conn: &mut SqliteConnection, image: i64, tag: i64) -> Result<()>
     .bind(tag)
     .execute(&mut *conn)
     .await?;
+    confirm(conn, image, tag).await
+}
+
+pub(crate) async fn confirm(conn: &mut SqliteConnection, image: i64, tag: i64) -> Result<()> {
     sqlx::query("DELETE FROM rejected_tag WHERE image_id=? AND tag_id=?")
         .bind(image)
         .bind(tag)
@@ -123,7 +127,7 @@ async fn clear_suggestions(conn: &mut SqliteConnection, image: i64, tag: i64) ->
     Ok(())
 }
 
-async fn automatic(
+pub(crate) async fn automatic(
     conn: &mut SqliteConnection,
     image: i64,
     tag: i64,
@@ -160,7 +164,7 @@ impl Db {
         source: &str,
         score: Option<f64>,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer().await?;
         if source == "manual" {
             manual(&mut tx, image, tag).await?;
         } else {
@@ -171,7 +175,7 @@ impl Db {
     }
 
     pub async fn delete_image_tag(&self, image: i64, tag: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer().await?;
         sqlx::query("INSERT OR IGNORE INTO rejected_tag(image_id,tag_id) VALUES (?,?)")
             .bind(image)
             .bind(tag)
@@ -188,7 +192,7 @@ impl Db {
     }
 
     pub async fn set_reference(&self, image: i64, name: Option<&str>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer().await?;
         sqlx::query("DELETE FROM character_reference WHERE image_id=?")
             .bind(image)
             .execute(&mut *tx)
@@ -231,7 +235,7 @@ impl Db {
                     CASE WHEN ? AND p.source_type='pixiv' THEN p.raw_json END AS raw_json
              FROM image_asset i {join} character_reference r ON r.image_id=i.id
              LEFT JOIN tag t ON t.id=r.tag_id LEFT JOIN post p ON p.id=i.post_id
-             WHERE i.id>? AND NOT EXISTS (SELECT 1 FROM tag_job j WHERE j.image_id=i.id AND j.status='uploading')
+             WHERE i.id>? AND i.deleted_at IS NULL AND i.upload_expires_at IS NULL AND i.content_type LIKE 'image/%'
              ORDER BY i.id LIMIT 100"))
             .bind(metadata).bind(after).fetch_all(&self.pool).await?;
         for row in &mut rows {
@@ -245,7 +249,7 @@ impl Db {
     // Refresh one source atomically, including an empty result after a reference change.
     pub async fn save_results(&self, image: i64, batch: &Results) -> Result<()> {
         ensure!(batch.valid(), "invalid predictions");
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer().await?;
         sqlx::query("DELETE FROM tag_suggestion WHERE image_id=? AND source=?")
             .bind(image)
             .bind(&batch.source)
@@ -304,25 +308,35 @@ impl Db {
         .await?)
     }
 
-    pub async fn review_page(&self, after: i64, references: bool) -> Result<Vec<ImageAssetRow>> {
+    pub async fn review_page(
+        &self,
+        after: i64,
+        references: bool,
+        max_rating: Option<i64>,
+    ) -> Result<Vec<ImageGroupRow>> {
         let table = if references {
             "character_reference"
         } else {
             "tag_suggestion"
         };
         Ok(sqlx::query_as(&format!(
-            "SELECT i.* FROM (SELECT DISTINCT image_id FROM {table} WHERE image_id>?
-                             ORDER BY image_id LIMIT 25) q
-             JOIN image_asset i ON i.id=q.image_id ORDER BY i.id"
+            "SELECT a.*, 1 AS group_size, {} AS rating_rank
+             FROM (SELECT DISTINCT image_id FROM {table} WHERE image_id>?1) q
+             JOIN image_asset a ON a.id=q.image_id
+             WHERE a.deleted_at IS NULL AND a.content_type LIKE 'image/%'
+               AND (?2 IS NULL OR rating_rank BETWEEN 0 AND ?2)
+             ORDER BY a.id LIMIT 25",
+            crate::library::RATING
         ))
         .bind(after)
+        .bind(max_rating)
         .fetch_all(&self.pool)
         .await?)
     }
 
     // Never let a stale browser tab reject a tag somebody has already accepted.
     pub async fn decide(&self, image: i64, tag: i64, accept: bool) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer().await?;
         let removed = sqlx::query("DELETE FROM tag_suggestion WHERE image_id=? AND tag_id=?")
             .bind(image)
             .bind(tag)
@@ -370,26 +384,13 @@ mod tests {
             )
             .await
             .unwrap();
-        let upload = db
-            .claim_image_asset_upload_with_filename(
-                Some(post.id),
-                "abc",
-                "key",
-                None,
-                None,
-                None,
-                None,
-                "image/png",
-                None,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let id=sqlx::query("INSERT INTO image_asset(post_id,sha256,s3_key_base,content_type,upload_expires_at) VALUES(?,'abc','key','image/png',1)").bind(post.id).execute(&db.pool).await.unwrap().last_insert_rowid();
         assert!(db.worker_page(0, false, true).await.unwrap().is_empty());
-        db.update_tag_job_status(upload.job.id, "uploaded", None)
+        sqlx::query("UPDATE image_asset SET upload_expires_at=NULL")
+            .execute(&db.pool)
             .await
             .unwrap();
-        (db, upload.asset.id)
+        (db, id)
     }
 
     fn results(source: &str) -> Results {
@@ -439,7 +440,7 @@ mod tests {
         let suggestions = db.suggestions(id).await.unwrap();
         assert_eq!(suggestions.len(), 3);
         assert!(db.get_image_tags(id).await.unwrap().is_empty());
-        assert_eq!(db.review_page(0, false).await.unwrap().len(), 1);
+        assert_eq!(db.review_page(0, false, None).await.unwrap().len(), 1);
         let tag = suggestions[0].tag_id;
         assert!(db.decide(id, tag, false).await.unwrap());
         db.save_results(id, &results("ccip")).await.unwrap();

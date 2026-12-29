@@ -19,8 +19,6 @@ COPY --from=builder /app/target/release/fulgorart-web /usr/local/bin/fulgorart-w
 COPY --from=builder /app/crates/web/assets /app/crates/web/assets
 COPY --from=builder /app/crates/web/templates /app/crates/web/templates
 
-ENV FULGORART_PORT=3000
-
 EXPOSE 3000
 
 ENTRYPOINT ["fulgorart-web"]

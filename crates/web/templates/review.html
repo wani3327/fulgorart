@@ -20,7 +20,7 @@
   {% for item in items %}
     <article class="image-panel">
       <a href="/image/{{ item.card.id }}">
-        <img loading="lazy" src="{{ item.card.url }}" alt="Image {{ item.card.id }}"/>
+        <img {% if item.card.blurred %}class="blurred"{% endif %} loading="lazy" src="{{ item.card.url }}" alt="Image {{ item.card.id }}"/>
         {% if references %}{{ item.reference }}{% else %}Image #{{ item.card.id }}{% endif %}
       </a>
       {% if not references %}
@@ -35,6 +35,6 @@
   </div>
   {% if next %}<p><a href="/review?after={{ next }}{% if references %}&amp;references=true{% endif %}">Next page →</a></p>{% endif %}
 </main>
-<script src="/review.js"></script>
+<script src="/assets/review.js"></script>
 </body>
 </html>

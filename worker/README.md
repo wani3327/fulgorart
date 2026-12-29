@@ -6,14 +6,14 @@ Run this worker on the PC that has the GPU. It makes one pass and exits. The gal
 
 | Location | Contents | Configuration |
 |---|---|---|
-| Web server | Existing SQLite gallery, accepted tags, pending suggestions, rejections and reference IDs | `FULGORART_DB_PATH` shared by web and CLI |
+| Web server | Existing SQLite gallery, accepted tags, pending suggestions, rejections and reference IDs | `database.path` shared by web and CLI |
 | Desktop | Two ONNX exports and metadata, about 1.37 GB in total | `worker/models/` |
 | Desktop | Rebuildable SQLite feature cache and scan progress | `--cache data/features.db` |
 | R2 | Existing originals and thumbnails | Existing server configuration |
 
-Keep your current database path. For a **new** Compose installation set `FULGORART_DB_PATH=/data/fulgorart.db` in `deploy/.env`. Both containers mount the same named volume at `/data`. Changing an existing path can open an empty gallery. Back up the SQLite database and update the web and CLI binaries together for migration 004. The migration runs on connect.
+Keep your current database path. For a **new** Compose installation set `database.path = "/data/fulgorart.db"` in `config/config.toml`. Both containers mount the same named volume at `/data`. Changing an existing path can open an empty gallery. Back up the SQLite database and update the web and CLI binaries together for migration 009. The migration runs on connect.
 
-Set a nonempty `FULGORART_PASSWORD` in the web environment to enable the worker API. This also enables Basic authentication for the gallery. Use any username and that password. Use HTTPS (for example Tailscale Serve), or a loopback tunnel. The worker requires the password, **no R2 keys and no direct access to the server DB**.
+Set a nonempty `FULGORART_WEB_PASSWORD` in the server’s `config/secrets.env` to enable the worker API. This also enables Basic authentication for the gallery. Use any username and that password. Use HTTPS (for example Tailscale Serve), or a loopback tunnel. The worker requires the password, **no R2 keys and no direct access to the server DB**.
 
 The server lists 100 images at a time. On a cache miss it signs an original for five minutes. The desktop downloads directly from R2, checks SHA-256 and discards the original after processing. The first full scan can transfer the entire collection. Plan for R2 reads and desktop bandwidth.
 

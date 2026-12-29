@@ -7,6 +7,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/core/**"
       - "crates/web/**"
       - "crates/db/**"
       - "crates/storage/**"

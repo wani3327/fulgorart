@@ -1,29 +1,15 @@
 pub mod recognition;
+mod worker;
+pub type SqliteRepository = Db;
+mod dashboard;
+mod library;
+mod trash;
+pub use dashboard::SourceStats;
+pub use library::*;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
-
-#[derive(Debug, Clone)]
-pub struct DbConfig {
-    pub path: PathBuf,
-}
-
-impl DbConfig {
-    pub fn from_env() -> Self {
-        let path = if let Ok(s) = std::env::var("FULGORART_DB_PATH") {
-            PathBuf::from(s)
-        } else if let Ok(s) = std::env::var("XDG_DATA_HOME") {
-            PathBuf::from(s).join("fulgorart.db")
-        } else if let Ok(s) = std::env::var("HOME") {
-            PathBuf::from(s).join(".local/share/fulgorart.db")
-        } else {
-            PathBuf::from("./fulgorart.db")
-        };
-
-        Self { path }
-    }
-}
 
 use sqlx::SqlitePool;
 use tracing::instrument;
@@ -126,6 +112,7 @@ pub struct ImageGroupRow {
     pub asset: ImageAssetRow,
     /// Images of this post that match the filter (1 = nothing to fold).
     pub group_size: i64,
+    pub rating_rank: i64,
 }
 
 /// `SELECT ia.* FROM image_asset ia ...` restricted to images having every
@@ -138,10 +125,11 @@ fn tag_filter_sql(include: &[String], exclude: &[String]) -> String {
               JOIN tag t{i} ON it{i}.tag_id = t{i}.id AND t{i}.name = ?"
         ));
     }
+    sql.push_str(" WHERE ia.upload_expires_at IS NULL AND ia.deleted_at IS NULL");
     if !exclude.is_empty() {
         let placeholders = vec!["?"; exclude.len()].join(", ");
         sql.push_str(&format!(
-            " WHERE ia.id NOT IN (
+            " AND ia.id NOT IN (
                 SELECT image_id FROM image_tag it_ex
                 JOIN tag t_ex ON it_ex.tag_id = t_ex.id
                 WHERE t_ex.name IN ({placeholders}))"
@@ -231,12 +219,6 @@ pub struct ImageAssetWithTags {
 }
 
 #[derive(Debug, Clone)]
-pub struct ClaimedImageUpload {
-    pub asset: ImageAssetRow,
-    pub job: TagJobRow,
-}
-
-#[derive(Debug, Clone)]
 pub struct GalleryImportPostArgs<'a> {
     pub source_type: &'a str,
     pub source_post_id: &'a str,
@@ -255,25 +237,6 @@ pub struct GalleryImportAuthorArgs<'a> {
     pub profile_url: Option<&'a str>,
 }
 
-#[derive(Debug, Clone)]
-pub struct GalleryImportImageArgs<'a> {
-    pub sha256: &'a str,
-    pub s3_key_base: &'a str,
-    pub filename: Option<&'a str>,
-    pub width: Option<i64>,
-    pub height: Option<i64>,
-    pub file_size: Option<i64>,
-    pub content_type: &'a str,
-    pub source_url: Option<&'a str>,
-}
-
-#[derive(Debug, Clone)]
-pub struct GalleryImportClaimResult {
-    pub post: PostRow,
-    pub inserted_post: bool,
-    pub claimed_upload: Option<ClaimedImageUpload>,
-}
-
 impl Db {
     #[instrument(skip(path))]
     pub async fn connect(path: &Path) -> Result<Self> {
@@ -282,9 +245,28 @@ impl Db {
                 tokio::fs::create_dir_all(parent).await?;
             }
         }
-        let pool = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", path.display())).await?;
+        let options = if path == Path::new(":memory:") {
+            "sqlite::memory:".parse()?
+        } else {
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true)
+        };
+        let pool =
+            SqlitePool::connect_with(options.busy_timeout(std::time::Duration::from_secs(5)))
+                .await?;
         sqlx::migrate!().run(&pool).await?;
         Ok(Db { pool })
+    }
+
+    /// Ingestor dry runs must never create a DB or apply migrations.
+    pub async fn connect_read_only(path: &Path) -> Result<Self> {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true);
+        Ok(Self {
+            pool: SqlitePool::connect_with(options).await?,
+        })
     }
 
     // ---- Post / Author ----
@@ -447,44 +429,6 @@ impl Db {
         Ok(row)
     }
 
-    pub async fn claim_gallery_image_upload(
-        &self,
-        post: &GalleryImportPostArgs<'_>,
-        author: Option<&GalleryImportAuthorArgs<'_>>,
-        image: &GalleryImportImageArgs<'_>,
-    ) -> Result<GalleryImportClaimResult> {
-        let (post_row, inserted_post) = match self
-            .get_post_by_source(post.source_type, post.source_post_id)
-            .await?
-        {
-            Some(existing) => (existing, false),
-            None => {
-                let inserted = self.insert_post(post, author).await?;
-                (inserted, true)
-            }
-        };
-
-        let claimed_upload = self
-            .claim_image_asset_upload_with_filename(
-                Some(post_row.id),
-                image.sha256,
-                image.s3_key_base,
-                image.filename,
-                image.width,
-                image.height,
-                image.file_size,
-                image.content_type,
-                image.source_url,
-            )
-            .await?;
-
-        Ok(GalleryImportClaimResult {
-            post: post_row,
-            inserted_post,
-            claimed_upload,
-        })
-    }
-
     // ---- ImageAsset ----
 
     pub async fn insert_image_asset(
@@ -526,13 +470,8 @@ impl Db {
     ) -> Result<ImageAssetRow> {
         sqlx::query(
             "INSERT INTO image_asset (post_id, sha256, s3_key_base, filename, width, height, file_size, content_type, source_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(sha256) DO UPDATE SET
-                s3_key_base = excluded.s3_key_base,
-                post_id = COALESCE(image_asset.post_id, excluded.post_id),
-                filename = COALESCE(excluded.filename, image_asset.filename),
-                source_url = COALESCE(excluded.source_url, image_asset.source_url),
-                updated_at = datetime('now')"
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(sha256) DO NOTHING"
         )
         .bind(post_id)
         .bind(sha256)
@@ -554,7 +493,7 @@ impl Db {
     }
 
     pub async fn get_image_asset_by_id(&self, id: i64) -> Result<Option<ImageAssetRow>> {
-        let row = sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE id = ?")
+        let row = sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE id = ? AND upload_expires_at IS NULL AND deleted_at IS NULL")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -569,80 +508,10 @@ impl Db {
         Ok(row)
     }
 
-    pub async fn claim_image_asset_upload_with_filename(
-        &self,
-        post_id: Option<i64>,
-        sha256: &str,
-        s3_key_base: &str,
-        filename: Option<&str>,
-        width: Option<i64>,
-        height: Option<i64>,
-        file_size: Option<i64>,
-        content_type: &str,
-        source_url: Option<&str>,
-    ) -> Result<Option<ClaimedImageUpload>> {
-        let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
-            "INSERT OR IGNORE INTO image_asset (post_id, sha256, s3_key_base, filename, width, height, file_size, content_type, source_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(post_id)
-        .bind(sha256)
-        .bind(s3_key_base)
-        .bind(filename)
-        .bind(width)
-        .bind(height)
-        .bind(file_size)
-        .bind(content_type)
-        .bind(source_url)
-        .execute(&mut *tx)
-        .await?;
-
-        if result.rows_affected() == 0 {
-            tx.commit().await?;
-            return Ok(None);
-        }
-
-        let asset =
-            sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE sha256 = ?")
-                .bind(sha256)
-                .fetch_one(&mut *tx)
-                .await?;
-        let job_result =
-            sqlx::query("INSERT INTO tag_job (image_id, status) VALUES (?, 'uploading')")
-                .bind(asset.id)
-                .execute(&mut *tx)
-                .await?;
-        let job = sqlx::query_as::<_, TagJobRow>("SELECT * FROM tag_job WHERE id = ?")
-            .bind(job_result.last_insert_rowid())
-            .fetch_one(&mut *tx)
-            .await?;
-
-        tx.commit().await?;
-        Ok(Some(ClaimedImageUpload { asset, job }))
-    }
-
-    /// Undo `claim_image_asset_upload_with_filename` after the upload failed:
-    /// remove the image and its tag job so the next import claims it again.
-    /// Without this a failed upload left a row whose sha256 made every later
-    /// import skip the image as a duplicate, so it was never uploaded.
-    pub async fn release_image_asset_claim(&self, image_id: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        for sql in [
-            "DELETE FROM tag_job WHERE image_id = ?",
-            "DELETE FROM image_tag WHERE image_id = ?",
-            "DELETE FROM image_asset WHERE id = ?",
-        ] {
-            sqlx::query(sql).bind(image_id).execute(&mut *tx).await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
     pub async fn list_image_assets(&self, page: i64, per_page: i64) -> Result<Vec<ImageAssetRow>> {
         let offset = (page - 1) * per_page;
         let rows = sqlx::query_as::<_, ImageAssetRow>(
-            "SELECT * FROM image_asset ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            "SELECT * FROM image_asset WHERE upload_expires_at IS NULL AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?",
         )
         .bind(per_page)
         .bind(offset)
@@ -668,7 +537,11 @@ impl Db {
             "{} ORDER BY ia.created_at DESC LIMIT ? OFFSET ?",
             tag_filter_sql(include_tags, exclude_tags)
         );
-        let q = bind_tag_filter(sqlx::query_as::<_, ImageAssetRow>(&sql), include_tags, exclude_tags);
+        let q = bind_tag_filter(
+            sqlx::query_as::<_, ImageAssetRow>(&sql),
+            include_tags,
+            exclude_tags,
+        );
         Ok(q.bind(per_page).bind(offset).fetch_all(&self.pool).await?)
     }
 
@@ -685,33 +558,12 @@ impl Db {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<ImageGroupRow>> {
-        let sql = format!(
-            "WITH f AS ({filter}),
-             r AS (
-               SELECT f.*, COALESCE(f.post_id, -f.id) AS grp,
-                 COALESCE((
-                   SELECT MAX(CASE t.name WHEN 'explicit' THEN 3 WHEN 'questionable' THEN 2
-                                          WHEN 'sensitive' THEN 1 WHEN 'general' THEN 0 END)
-                   FROM image_tag it JOIN tag t ON t.id = it.tag_id
-                   WHERE it.image_id = f.id AND t.category = 'rating'
-                 ), -1) AS rating_rank
-               FROM f),
-             w AS (
-               SELECT r.*,
-                 ROW_NUMBER() OVER (PARTITION BY grp ORDER BY rating_rank DESC, id ASC) AS rn,
-                 COUNT(*) OVER (PARTITION BY grp) AS group_size,
-                 MAX(created_at) OVER (PARTITION BY grp) AS group_created,
-                 MAX(id) OVER (PARTITION BY grp) AS group_last_id
-               FROM r)
-             SELECT id, post_id, sha256, s3_key_base, filename, width, height, file_size,
-                    content_type, source_url, created_at, updated_at, group_size
-             FROM w WHERE rn = 1
-             ORDER BY group_created DESC, group_last_id DESC
-             LIMIT ? OFFSET ?",
-            filter = tag_filter_sql(include_tags, exclude_tags)
-        );
-        let q = bind_tag_filter(sqlx::query_as::<_, ImageGroupRow>(&sql), include_tags, exclude_tags);
-        Ok(q.bind(limit).bind(offset).fetch_all(&self.pool).await?)
+        let filter = GalleryFilter {
+            include: include_tags.to_vec(),
+            exclude: exclude_tags.to_vec(),
+            ..Default::default()
+        };
+        self.gallery_groups(&filter, limit, offset).await
     }
 
     /// Images of one post that match the filter, in post order.
@@ -722,10 +574,15 @@ impl Db {
         exclude_tags: &[String],
     ) -> Result<Vec<ImageAssetRow>> {
         let sql = format!(
-            "SELECT * FROM ({}) f WHERE f.post_id = ? ORDER BY f.id",
-            tag_filter_sql(include_tags, exclude_tags)
+            "SELECT a.* FROM ({}) a WHERE a.post_id = ? ORDER BY {} ASC NULLS LAST, a.id",
+            tag_filter_sql(include_tags, exclude_tags),
+            library::POST_POSITION
         );
-        let q = bind_tag_filter(sqlx::query_as::<_, ImageAssetRow>(&sql), include_tags, exclude_tags);
+        let q = bind_tag_filter(
+            sqlx::query_as::<_, ImageAssetRow>(&sql),
+            include_tags,
+            exclude_tags,
+        );
         Ok(q.bind(post_id).fetch_all(&self.pool).await?)
     }
 
@@ -762,21 +619,7 @@ impl Db {
     /// first, then names containing it, each by how many images use the tag.
     /// Tags no image uses are left out.
     pub async fn suggest_tags(&self, query: &str, limit: i64) -> Result<Vec<TagSuggestion>> {
-        let escaped = escape_like(query);
-        let rows = sqlx::query_as::<_, TagSuggestion>(
-            "SELECT t.name, t.category, COUNT(it.image_id) AS image_count
-             FROM tag t JOIN image_tag it ON it.tag_id = t.id
-             WHERE t.name LIKE ?1 ESCAPE '\\'
-             GROUP BY t.id
-             ORDER BY (t.name LIKE ?2 ESCAPE '\\') DESC, image_count DESC, t.name
-             LIMIT ?3",
-        )
-        .bind(format!("%{escaped}%"))
-        .bind(format!("{escaped}%"))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
+        self.visible_tag_suggestions(query, limit, None).await
     }
 
     pub async fn search_tags(&self, query: &str) -> Result<Vec<TagRow>> {
@@ -815,22 +658,26 @@ impl Db {
     // ---- TagJob ----
 
     pub async fn insert_tag_job(&self, image_id: i64) -> Result<TagJobRow> {
-        let result = sqlx::query("INSERT INTO tag_job (image_id, status) VALUES (?, 'uploaded')")
-            .bind(image_id)
-            .execute(&self.pool)
-            .await?;
-
-        let id = result.last_insert_rowid();
-        sqlx::query_as::<_, TagJobRow>("SELECT * FROM tag_job WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Into::into)
+        sqlx::query_as::<_, TagJobRow>(
+            "INSERT INTO tag_job (image_id, status)
+             SELECT a.id, 'uploaded' FROM image_asset a
+             WHERE a.id = ? AND a.upload_expires_at IS NULL AND a.deleted_at IS NULL
+               AND a.content_type NOT LIKE 'video/%'
+               AND COALESCE((SELECT status FROM tag_job WHERE image_id=a.id ORDER BY id DESC LIMIT 1),
+                            'none') NOT IN ('uploading', 'uploaded', 'running')
+             RETURNING *",
+        )
+        .bind(image_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No image eligible for automatic tagging at id {image_id}"))
     }
 
     pub async fn get_pending_tag_jobs(&self, limit: i64) -> Result<Vec<TagJobRow>> {
         let rows = sqlx::query_as::<_, TagJobRow>(
-            "SELECT * FROM tag_job WHERE status = 'uploaded' ORDER BY created_at ASC LIMIT ?",
+            "SELECT tj.* FROM tag_job tj JOIN image_asset a ON a.id = tj.image_id
+             WHERE tj.status = 'uploaded' AND a.deleted_at IS NULL AND a.content_type NOT LIKE 'video/%'
+             ORDER BY tj.created_at ASC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -857,7 +704,7 @@ impl Db {
             "SELECT tj.id, tj.image_id, ia.s3_key_base
              FROM tag_job tj
              JOIN image_asset ia ON tj.image_id = ia.id
-             WHERE tj.status = 'uploaded'
+             WHERE tj.status = 'uploaded' AND ia.deleted_at IS NULL AND ia.content_type NOT LIKE 'video/%'
              ORDER BY tj.created_at ASC
              LIMIT ?",
         )
@@ -873,22 +720,25 @@ impl Db {
             })
             .collect())
     }
+}
 
-    pub async fn update_tag_job_status(
-        &self,
-        id: i64,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<()> {
-        sqlx::query(
-            "UPDATE tag_job SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?",
+#[derive(sqlx::FromRow)]
+pub struct AuditAsset {
+    pub id: i64,
+    pub s3_key_base: String,
+    pub file_size: i64,
+    pub sha256: String,
+}
+
+impl Db {
+    /// Release the read transaction before making any network requests.
+    pub async fn audit_assets(&self) -> Result<Vec<AuditAsset>> {
+        Ok(sqlx::query_as(
+            "SELECT id, s3_key_base, file_size, sha256 FROM image_asset
+            WHERE deleted_at IS NULL AND upload_expires_at IS NULL ORDER BY id",
         )
-        .bind(status)
-        .bind(error)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
 
@@ -909,18 +759,25 @@ mod tests {
     async fn seed(db: &Db, images: &[&[&str]]) -> Vec<i64> {
         let mut ids = Vec::new();
         for (i, tags) in images.iter().enumerate() {
-            // the path importers use (insert_image_asset's SQL is currently broken)
             let asset = db
-                .claim_image_asset_upload_with_filename(
-                    None, &format!("sha{i}"), &format!("k/{i}"), None, None, None, None, "image/webp", None,
+                .insert_image_asset_with_filename(
+                    None,
+                    &format!("sha{i}"),
+                    &format!("k/{i}"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    "image/webp",
+                    None,
                 )
                 .await
-                .unwrap()
-                .expect("new sha256 is claimed")
-                .asset;
+                .unwrap();
             for tag in *tags {
                 let tag = db.get_or_create_tag(tag, Some("general")).await.unwrap();
-                db.insert_image_tag(asset.id, tag.id, "wd14", Some(0.9)).await.unwrap();
+                db.insert_image_tag(asset.id, tag.id, "wd14", Some(0.9))
+                    .await
+                    .unwrap();
             }
             ids.push(asset.id);
         }
@@ -935,7 +792,8 @@ mod tests {
 
         let raw = serde_json::json!({
             "tags": vec!["猫"; 100]
-        }).to_string();
+        })
+        .to_string();
         sqlx::query("UPDATE post SET raw_json = ? WHERE id = ?")
             .bind(&raw)
             .bind(id)
@@ -945,18 +803,21 @@ mod tests {
         let legacy = db.get_post_by_id(id).await.unwrap().unwrap();
         assert_eq!(legacy.raw_json.as_ref(), Some(&raw));
 
-        let updated = db.insert_post(
-            &GalleryImportPostArgs {
-                source_type: "pixiv",
-                source_post_id: "42",
-                source_post_url: "https://example.invalid",
-                uploaded_at: None,
-                title: None,
-                caption: None,
-                raw_json: Some(&raw),
-            },
-            None,
-        ).await.unwrap();
+        let updated = db
+            .insert_post(
+                &GalleryImportPostArgs {
+                    source_type: "pixiv",
+                    source_post_id: "42",
+                    source_post_url: "https://example.invalid",
+                    uploaded_at: None,
+                    title: None,
+                    caption: None,
+                    raw_json: Some(&raw),
+                },
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(updated.id, id);
         assert_eq!(updated.raw_json.as_ref(), Some(&raw));
         let stored: Vec<u8> = sqlx::query_scalar("SELECT raw_json FROM post WHERE id = ?")
@@ -965,7 +826,10 @@ mod tests {
             .await
             .unwrap();
         assert!(stored.len() < raw.len());
-        assert_eq!(db.get_post_by_id(id).await.unwrap().unwrap().raw_json, Some(raw));
+        assert_eq!(
+            db.get_post_by_id(id).await.unwrap().unwrap().raw_json,
+            Some(raw)
+        );
     }
 
     async fn post(db: &Db, id: &str) -> i64 {
@@ -989,15 +853,29 @@ mod tests {
     /// Image in `post_id` with `tags`; returns its id.
     async fn image(db: &Db, post_id: Option<i64>, key: &str, tags: &[&str]) -> i64 {
         let asset = db
-            .claim_image_asset_upload_with_filename(post_id, key, key, None, None, None, None, "image/webp", None)
+            .insert_image_asset_with_filename(
+                post_id,
+                key,
+                key,
+                None,
+                None,
+                None,
+                None,
+                "image/webp",
+                None,
+            )
             .await
-            .unwrap()
-            .expect("new sha256 is claimed")
-            .asset;
+            .unwrap();
         for tag in tags {
-            let category = if ["general", "sensitive", "questionable", "explicit"].contains(tag) { "rating" } else { "general" };
+            let category = if ["general", "sensitive", "questionable", "explicit"].contains(tag) {
+                "rating"
+            } else {
+                "general"
+            };
             let tag = db.get_or_create_tag(tag, Some(category)).await.unwrap();
-            db.insert_image_tag(asset.id, tag.id, "wd14", Some(0.9)).await.unwrap();
+            db.insert_image_tag(asset.id, tag.id, "wd14", Some(0.9))
+                .await
+                .unwrap();
         }
         asset.id
     }
@@ -1020,11 +898,23 @@ mod tests {
         assert_eq!(summary, [(b0, 2), (lone, 1), (a1, 3)]);
 
         // with a filter, groups count only matching images and the cover is among them
-        let with_1girl = db.list_image_groups(&["1girl".into()], &[], 50, 0).await.unwrap();
-        let summary: Vec<(i64, i64)> = with_1girl.iter().map(|g| (g.asset.id, g.group_size)).collect();
+        let with_1girl = db
+            .list_image_groups(&["1girl".into()], &[], 50, 0)
+            .await
+            .unwrap();
+        let summary: Vec<(i64, i64)> = with_1girl
+            .iter()
+            .map(|g| (g.asset.id, g.group_size))
+            .collect();
         assert_eq!(summary, [(b0, 1), (lone, 1), (a1, 2)]);
-        let not_explicit = db.list_image_groups(&[], &["explicit".into()], 50, 0).await.unwrap();
-        assert_eq!(not_explicit.last().map(|g| (g.asset.id, g.group_size)), Some((_a2, 2)));
+        let not_explicit = db
+            .list_image_groups(&[], &["explicit".into()], 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            not_explicit.last().map(|g| (g.asset.id, g.group_size)),
+            Some((_a2, 2))
+        );
 
         // paging is by group; consecutive pages neither skip nor repeat
         let first = db.list_image_groups(&[], &[], 2, 0).await.unwrap();
@@ -1034,28 +924,17 @@ mod tests {
 
         // post images in post order, filtered
         let ids = |rows: Vec<ImageAssetRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
-        assert_eq!(ids(db.list_post_images(a, &[], &[]).await.unwrap()), [a0, a1, _a2]);
-        assert_eq!(ids(db.list_post_images(a, &["1girl".into()], &[]).await.unwrap()), [a0, a1]);
-    }
-
-    #[tokio::test]
-    async fn released_claim_can_be_claimed_again() {
-        let db = temp_db("release").await;
-        let claim = |db: &Db| {
-            let db = db.clone();
-            async move {
-                db.claim_image_asset_upload_with_filename(None, "sha-x", "k/x", None, None, None, None, "image/png", None)
-                    .await
-                    .unwrap()
-            }
-        };
-        let first = claim(&db).await.expect("first claim");
-        assert!(claim(&db).await.is_none(), "same sha256 is a duplicate while claimed");
-
-        db.release_image_asset_claim(first.asset.id).await.unwrap();
-        assert!(db.get_image_asset_by_id(first.asset.id).await.unwrap().is_none());
-        assert!(db.get_pending_tag_jobs(10).await.unwrap().is_empty());
-        assert!(claim(&db).await.is_some(), "released image can be claimed again");
+        assert_eq!(
+            ids(db.list_post_images(a, &[], &[]).await.unwrap()),
+            [a0, a1, _a2]
+        );
+        assert_eq!(
+            ids(db
+                .list_post_images(a, &["1girl".into()], &[])
+                .await
+                .unwrap()),
+            [a0, a1]
+        );
     }
 
     #[tokio::test]
@@ -1073,7 +952,11 @@ mod tests {
         )
         .await;
 
-        let names = |s: Vec<TagSuggestion>| s.into_iter().map(|t| (t.name, t.image_count)).collect::<Vec<_>>();
+        let names = |s: Vec<TagSuggestion>| {
+            s.into_iter()
+                .map(|t| (t.name, t.image_count))
+                .collect::<Vec<_>>()
+        };
         // prefix match (hair_ornament) before more popular substring matches
         assert_eq!(
             names(db.suggest_tags("hair", 10).await.unwrap()),
@@ -1085,7 +968,10 @@ mod tests {
             ]
         );
         // '_' is literal, so "pink_" doesn't match "pinkxhair"
-        assert_eq!(names(db.suggest_tags("pink_", 10).await.unwrap()), [("pink_hair".into(), 2)]);
+        assert_eq!(
+            names(db.suggest_tags("pink_", 10).await.unwrap()),
+            [("pink_hair".into(), 2)]
+        );
         assert_eq!(db.suggest_tags("long", 1).await.unwrap().len(), 1);
     }
 
@@ -1094,7 +980,12 @@ mod tests {
         let db = temp_db("search").await;
         let ids = seed(
             &db,
-            &[&["1girl", "pink_hair"], &["1girl", "pink_hair", "explicit"], &["1girl"], &["pink_hair"]],
+            &[
+                &["1girl", "pink_hair"],
+                &["1girl", "pink_hair", "explicit"],
+                &["1girl"],
+                &["pink_hair"],
+            ],
         )
         .await;
         let found = |rows: Vec<ImageAssetRow>| {
@@ -1104,14 +995,20 @@ mod tests {
         };
         let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
 
-        let both = db.list_image_assets_by_tags(&s(&["1girl", "pink_hair"]), &[], 1, 50).await.unwrap();
+        let both = db
+            .list_image_assets_by_tags(&s(&["1girl", "pink_hair"]), &[], 1, 50)
+            .await
+            .unwrap();
         assert_eq!(found(both), [ids[0], ids[1]]);
         let not_explicit = db
             .list_image_assets_by_tags(&s(&["1girl", "pink_hair"]), &s(&["explicit"]), 1, 50)
             .await
             .unwrap();
         assert_eq!(found(not_explicit), [ids[0]]);
-        let only_exclude = db.list_image_assets_by_tags(&[], &s(&["pink_hair"]), 1, 50).await.unwrap();
+        let only_exclude = db
+            .list_image_assets_by_tags(&[], &s(&["pink_hair"]), 1, 50)
+            .await
+            .unwrap();
         assert_eq!(found(only_exclude), [ids[2]]);
     }
 }

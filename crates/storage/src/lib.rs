@@ -1,10 +1,25 @@
+mod audit;
+pub use audit::Check;
+mod signed;
+pub use signed::download_signed;
+#[cfg(feature = "preview")]
+pub use signed::{upload_signed_bytes, upload_signed_file};
+
+#[cfg(feature = "preview")]
+mod preview;
+#[cfg(feature = "preview")]
+pub use preview::{image_preview, Preview};
+
 use anyhow::{Context, Result};
 use aws_sdk_s3::primitives::ByteStream;
-use image::ImageFormat;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "preview")]
+use base64::Engine;
+#[cfg(feature = "preview")]
+use std::path::Path;
+use std::time::Duration;
 use tracing::instrument;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct R2Config {
     pub bucket: String,
     pub endpoint: String,
@@ -13,12 +28,16 @@ pub struct R2Config {
 }
 
 impl R2Config {
-    pub fn from_env() -> Self {
+    pub fn from_config(storage: &fulgorart_core::config::Storage) -> Self {
         Self {
-            bucket: std::env::var("FULGORART_R2_BUCKET")
-                .unwrap_or_else(|_| "fulgorart-images".to_string()),
-            endpoint: std::env::var("FULGORART_R2_ENDPOINT")
-                .unwrap_or_else(|_| "https://example.r2.cloudflarestorage.com".to_string()),
+            bucket: storage
+                .bucket
+                .clone()
+                .unwrap_or_else(|| "fulgorart-images".into()),
+            endpoint: storage
+                .endpoint
+                .clone()
+                .unwrap_or_else(|| "https://example.r2.cloudflarestorage.com".into()),
             access_key_id: std::env::var("FULGORART_R2_ACCESS_KEY_ID").unwrap_or_default(),
             secret_access_key: std::env::var("FULGORART_R2_SECRET_ACCESS_KEY").unwrap_or_default(),
         }
@@ -33,9 +52,6 @@ pub struct R2Client {
 }
 
 impl R2Client {
-    const THUMBNAIL_MAX_DIMENSION: u32 = 480;
-    const WEBP_QUALITY: f32 = 60.;
-
     pub async fn new(config: &R2Config) -> Result<Self> {
         use aws_credential_types::Credentials;
 
@@ -75,11 +91,8 @@ impl R2Client {
             .key(key)
             .send()
             .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to get object {key} from bucket {}: {e:?}",
-                    self.bucket
-                )
+            .map_err(|_| {
+                anyhow::anyhow!("Failed to get object {key} from bucket {}", self.bucket)
             })?;
 
         let data = output
@@ -94,32 +107,92 @@ impl R2Client {
 
     #[instrument(skip(self, data))]
     pub async fn upload(&self, key: &str, data: Vec<u8>, content_type: &str) -> Result<()> {
+        self.put(key, ByteStream::from(data), content_type, None)
+            .await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: ByteStream,
+        content_type: &str,
+        sha256: Option<String>,
+    ) -> Result<()> {
         self.client
             .put_object()
             .bucket(&self.bucket)
             .key(key)
-            .body(ByteStream::from(data))
+            .body(body)
+            .set_checksum_sha256(sha256)
             .content_type(content_type)
             .send()
-            .await?;
+            .await
+            .map_err(|_| anyhow::anyhow!("Failed to upload R2 object"))?;
         Ok(())
     }
 
-    #[instrument(skip(self, data))]
-    pub async fn upload_with_thumbnail(
+    /// Upload an in-memory download without copying the original bytes.
+    #[cfg(feature = "preview")]
+    pub async fn upload_bytes_with_thumbnail(
         &self,
         key_base: &str,
-        data: Vec<u8>,
-        content_type: &str,
+        data: bytes::Bytes,
+        preview: Preview,
+        digest: [u8; 32],
     ) -> Result<()> {
-        let original_key = original_key(key_base);
-        let thumbnail_key = thumbnail_key(key_base);
-        let thumbnail_data = Self::build_thumbnail_webp(&data)?;
+        self.put(
+            &original_key(key_base),
+            ByteStream::from(data),
+            preview.content_type,
+            Some(base64::engine::general_purpose::STANDARD.encode(digest)),
+        )
+        .await?;
+        self.upload(
+            &thumbnail_key(key_base),
+            preview.thumbnail,
+            thumbnail_content_type(preview.content_type),
+        )
+        .await
+    }
 
-        self.upload(&original_key, data, content_type).await?;
-        self.upload(&thumbnail_key, thumbnail_data, "image/webp")
-            .await?;
+    /// Stream the original directly from disk, including on SDK retries.
+    #[cfg(feature = "preview")]
+    pub async fn upload_file_with_thumbnail(
+        &self,
+        key_base: &str,
+        path: &Path,
+        preview: Preview,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        let stream = ByteStream::from_path(path).await?;
+        // The checksum also detects changes between hashing and upload.
+        let checksum = base64::engine::general_purpose::STANDARD.encode(digest);
+        self.put(
+            &original_key(key_base),
+            stream,
+            preview.content_type,
+            Some(checksum),
+        )
+        .await?;
+        self.upload(
+            &thumbnail_key(key_base),
+            preview.thumbnail,
+            thumbnail_content_type(preview.content_type),
+        )
+        .await
+    }
 
+    /// DELETE is idempotent. Retry both objects if either request failed.
+    pub async fn delete_media(&self, key_base: &str) -> Result<()> {
+        for key in [original_key(key_base), thumbnail_key(key_base)] {
+            self.client
+                .delete_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("Failed to delete R2 object"))?;
+        }
         Ok(())
     }
 
@@ -132,13 +205,39 @@ impl R2Client {
         )
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self, filename))]
     pub async fn presigned_object_url(
         &self,
         key: &str,
         ttl: Duration,
         content_type: &str,
         filename: &str,
+    ) -> Result<String> {
+        let filename = download_filename(filename);
+        self.presigned_url(
+            key,
+            ttl,
+            content_type,
+            &format!(r#"attachment; filename="{filename}""#),
+        )
+        .await
+    }
+
+    pub async fn presigned_playback_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        content_type: &str,
+    ) -> Result<String> {
+        self.presigned_url(key, ttl, content_type, "inline").await
+    }
+
+    async fn presigned_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        content_type: &str,
+        disposition: &str,
     ) -> Result<String> {
         let presigning_config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)?;
         let presigned_request = self
@@ -148,39 +247,64 @@ impl R2Client {
             .key(key)
             .response_cache_control(format!("public, max-age={}", ttl.as_secs()))
             .response_content_type(content_type)
-            .response_content_disposition(format!(r#"attachment; filename="{filename}""#))
+            .response_content_disposition(disposition)
             .presigned(presigning_config)
             .await
-            .with_context(|| format!("Failed to presign object URL for key {key}"))?;
+            .map_err(|_| anyhow::anyhow!("Failed to presign object URL"))?;
 
         Ok(presigned_request.uri().to_string())
-    }
-
-    pub fn canonical_key_base(category: &str, filename: &str) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        format!("{category}/{filename}.{now}")
-    }
-
-    fn build_thumbnail_webp(data: &[u8]) -> Result<Vec<u8>> {
-        let image =
-            image::load_from_memory(data).context("Failed to decode image for thumbnail")?;
-        let thumbnail = image
-            .thumbnail(Self::THUMBNAIL_MAX_DIMENSION, u32::MAX)
-            .to_rgba8();
-        let thumbnail_image = image::DynamicImage::ImageRgba8(thumbnail);
-        let encoder = webp::Encoder::from_image(&thumbnail_image)
-            .map_err(|error| anyhow::anyhow!("Failed to create WebP encoder: {error}"))?;
-        Ok(encoder.encode(Self::WEBP_QUALITY).to_vec())
     }
 }
 
 pub fn original_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/original")
 }
 
 pub fn thumbnail_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/thumbnail")
+}
+
+pub fn thumbnail_content_type(original: &str) -> &'static str {
+    if original.starts_with("video/") {
+        "image/gif"
+    } else {
+        "image/webp"
+    }
+}
+
+// The response override goes into a URL and eventually a quoted HTTP header.
+// Apply the same limits to legacy filenames and local imports.
+fn download_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .take(255)
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\' | '/') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    match clean.trim() {
+        "" | "." | ".." => "download".into(),
+        valid => valid.to_owned(),
+    }
+}
+
+#[test]
+fn attachment_filename_is_bounded_and_safe_to_quote() {
+    assert_eq!(download_filename("a\"\r\n/b\\c"), "a____b_c");
+    assert_eq!(download_filename(&"字".repeat(300)).chars().count(), 255);
+    assert_eq!(download_filename(".."), "download");
+}
+
+#[test]
+fn legacy_key_bases_resolve_the_same_for_local_and_signed_transfers() {
+    for base in ["r2://images/test", "images/test"] {
+        assert_eq!(original_key(base), "images/test/original");
+        assert_eq!(thumbnail_key(base), "images/test/thumbnail");
+    }
 }

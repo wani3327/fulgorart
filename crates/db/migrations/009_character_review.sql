@@ -21,5 +21,3 @@ CREATE TABLE rejected_tag (
     tag_id INTEGER NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
     PRIMARY KEY (image_id, tag_id)
 ) WITHOUT ROWID;
-
-CREATE INDEX idx_tag_job_image ON tag_job(image_id);

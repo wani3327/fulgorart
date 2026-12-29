@@ -1,6 +1,9 @@
 mod api;
+mod artist;
 mod index;
 mod recognition;
+mod viewer;
+mod worker;
 
 use std::{
     collections::HashMap,
@@ -18,8 +21,8 @@ use axum::{
     Router,
 };
 use base64::Engine;
-use fulgorart_db::{Db, DbConfig};
-use fulgorart_storage::{self as storage, R2Client, R2Config};
+use fulgorart_db::Db;
+use fulgorart_storage::{R2Client, R2Config};
 use minijinja::{context, AutoEscape, Environment, Error, ErrorKind};
 use serde::Serialize;
 use tokio::sync::RwLock;
@@ -34,13 +37,15 @@ struct WebConfig {
 }
 
 impl WebConfig {
-    fn from_env() -> Self {
+    fn from_config() -> Self {
         Self {
-            password: std::env::var("FULGORART_PASSWORD").ok(),
-            port: std::env::var("FULGORART_PORT")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(3000),
+            password: std::env::var("FULGORART_WEB_PASSWORD")
+                .or_else(|_| std::env::var("FULGORART_PASSWORD"))
+                .ok(),
+            port: fulgorart_core::config::get()
+                .web
+                .port
+                .map_or(3000, |n| n.get()),
         }
     }
 }
@@ -151,11 +156,9 @@ async fn check_auth(
     next.run(req).await
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct TagView {
-    id: i64,
-    character: bool,
-    name: String,
+fn internal(error: impl std::fmt::Debug) -> StatusCode {
+    tracing::error!(?error, "Library request failed");
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
@@ -194,17 +197,6 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
     environment.get_template(name)?.render(context)
 }
 
-async fn review_script() -> Result<impl IntoResponse, StatusCode> {
-    let script =
-        tokio::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/review.js"))
-            .await
-            .map_err(recognition::internal)?;
-    Ok((
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        script,
-    ))
-}
-
 async fn get_stylesheet() -> Result<impl IntoResponse, StatusCode> {
     let stylesheet =
         tokio::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/style.css"))
@@ -220,90 +212,48 @@ async fn get_stylesheet() -> Result<impl IntoResponse, StatusCode> {
     ))
 }
 
-async fn get_image_page(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Html<String>, StatusCode> {
-    let asset = state
-        .db
-        .get_image_asset_by_id(id)
+async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, StatusCode> {
+    let sources = state.db.dashboard_sources().await.map_err(|error| {
+        tracing::error!(?error, "Failed to load dashboard");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    render_template("dashboard.html", context! { sources })
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    let s3_key = storage::original_key(&asset.s3_key_base);
-    let def_filename = "image".to_string();
-    let filename = asset.filename.as_ref().unwrap_or(&def_filename);
-    let url = resolve_image_url(&state, &s3_key, &asset.content_type, filename).await;
-
-    // other images of the same post, shown as a strip (current one highlighted)
-    let mut siblings = Vec::new();
-    if let Some(post_id) = asset.post_id {
-        let images = state
-            .db
-            .list_post_images(post_id, &[], &[])
-            .await
-            .unwrap_or_default();
-        if images.len() > 1 {
-            for img in &images {
-                siblings.push(index::card_view(&state, img, 1).await);
-            }
-        }
-    }
-
-    let tags = state.db.get_image_tags(id).await.unwrap_or_default();
-    let suggestions = state
-        .db
-        .suggestions(id)
-        .await
-        .map_err(recognition::internal)?;
-    let reference = state
-        .db
-        .reference(id)
-        .await
-        .map_err(recognition::internal)?;
-    let rendered_tags = tags
-        .into_iter()
-        .map(|tag| TagView {
-            id: tag.id,
-            character: tag.category.as_deref() == Some("character"),
-            name: tag.name,
-        })
-        .collect::<Vec<_>>();
-
-    Ok(Html(
-        render_template(
-            "image.html",
-            context! {
-                id,
-                url,
-                tags => rendered_tags,
-                siblings,
-                suggestions,
-                reference,
-            },
-        )
-        .await
+        .map(Html)
         .map_err(|error| {
-            tracing::error!(?error, "Failed to render image template");
+            tracing::error!(?error, "Failed to render dashboard");
             StatusCode::INTERNAL_SERVER_ERROR
-        })?,
+        })
+}
+
+async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, StatusCode> {
+    if !matches!(name.as_str(), "gallery.js" | "viewer.js" | "review.js") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let path = FsPath::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(name);
+    let script = tokio::fs::read_to_string(path).await.map_err(internal)?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        script,
     ))
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+fn main() -> anyhow::Result<()> {
+    fulgorart_core::config::load()?;
+    run_app().inspect_err(|error| tracing::error!(target: "progress", "{error:#}"))
+}
 
-    let db_config = DbConfig::from_env();
-    let config = WebConfig::from_env();
-    let db = Db::connect(&db_config.path).await?;
-    let storage = R2Client::new(&R2Config::from_env()).await?;
+#[tokio::main]
+async fn run_app() -> anyhow::Result<()> {
+    fulgorart_core::logging::init("web")?;
+    let config = WebConfig::from_config();
+    let db = Db::connect(&fulgorart_core::config::get().database_path()).await?;
+    let storage = R2Client::new(&R2Config::from_config(
+        &fulgorart_core::config::get().storage,
+    ))
+    .await?;
 
     let state = AppState {
         db,
@@ -311,13 +261,30 @@ async fn main() -> anyhow::Result<()> {
         config: config.clone(),
         presigned_urls: Arc::new(RwLock::new(HashMap::new())),
     };
-    let app = Router::new()
+    let app = router(state, worker::routes()?);
+    let addr = format!("0.0.0.0:{}", config.port);
+    tracing::info!("Listening on {}", addr);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn router(state: AppState, workers: Router<AppState>) -> Router {
+    Router::new()
         .route("/style.css", get(get_stylesheet))
         .route("/", get(index::get_index))
+        .route("/dashboard", get(get_dashboard))
         .route("/api/index/cards", get(index::get_index_cards))
         .route("/api/posts/:post_id/cards", get(index::get_post_cards))
-        .route("/image/:id", get(get_image_page))
-        .route("/review.js", get(review_script))
+        .route("/assets/:name", get(get_script))
+        .route("/tags", get(index::directory))
+        .route("/artists", get(index::directory))
+        .route("/image/:id", get(viewer::image))
         .route("/review", get(recognition::review))
         .route(
             "/api/images/:id/reference",
@@ -334,27 +301,26 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/worker/images/:id/results", post(recognition::results))
         .route("/api/images", get(api::list_images))
-        .route("/api/images/:id", get(api::get_image))
+        .route("/api/trash", delete(api::empty_trash))
+        .route(
+            "/api/images/:id",
+            get(api::get_image).delete(api::trash_image),
+        )
+        .route("/api/images/:id/restore", post(api::restore_image))
         .route("/api/images/:id/tags", post(api::add_tag))
         .route("/api/images/:id/tags/:tag_id", delete(api::delete_tag))
         .route("/api/tags", get(api::list_tags))
         .route("/api/tags/suggest", get(api::suggest_tags))
         .layer(middleware::from_fn_with_state(state.clone(), check_auth))
-        .with_state(state);
-
-    let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("Listening on {}", addr);
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+        .merge(workers)
+        .with_state(state)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    async fn test_state() -> AppState {
+    pub(super) async fn test_state() -> AppState {
         let db_path = FsPath::new(":memory:");
         let storage = R2Client::new(&R2Config {
             bucket: "bucket".into(),
@@ -373,6 +339,40 @@ mod tests {
             },
             presigned_urls: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    #[tokio::test]
+    async fn dashboard_renders_empty_and_populated_collections() {
+        let mut sources = Vec::new();
+        let empty = render_template("dashboard.html", context! { sources => &sources })
+            .await
+            .unwrap();
+        assert!(empty.contains("No images yet"));
+        assert!(!empty.contains("% tagged"));
+
+        for source in ["pixiv", "<unsafe>"] {
+            sources.push(fulgorart_db::SourceStats {
+                source: Some(source.into()),
+                last_ingest: Some("2026-01-02 03:04:05".into()),
+                images: 4,
+                posts: 2,
+                uploading: 1,
+                queued: 1,
+                running: 1,
+                tagged: 1,
+                failed: 1,
+                untracked: 0,
+            });
+        }
+        let page = render_template("dashboard.html", context! { sources })
+            .await
+            .unwrap();
+        assert!(page.contains("Total images</dt><dd>8</dd>"));
+        assert!(page.contains("Queued</dt><dd>2</dd>"));
+        assert!(page.contains("25.0% tagged"));
+        assert!(page.contains("Pixiv"));
+        assert!(page.contains("2026-01-02 03:04:05"));
+        assert!(page.contains("&lt;unsafe&gt;"));
     }
 
     // Regression: an expired cache entry used to deadlock (read guard held while taking the write lock).
@@ -401,7 +401,6 @@ mod tests {
             Some(url.as_str())
         );
     }
-
     #[tokio::test]
     async fn worker_manifest_requires_an_enabled_password() {
         let state = test_state().await;

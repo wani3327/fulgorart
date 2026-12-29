@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<link rel="stylesheet" href="/style.css"/>
+<title>Dashboard · FulgorArt</title>
+</head>
+<body>
+<main class="app-shell dashboard">
+  <header class="app-header">
+    <div>
+      <a href="/">← Back to gallery</a>
+      <h1 class="app-title">Dashboard</h1>
+    </div>
+    <a class="refresh" href="/dashboard">↻ Refresh</a>
+  </header>
+
+  {% set images = sources|map(attribute="images")|sum %}
+  {% set tagged = sources|map(attribute="tagged")|sum %}
+  {% set states = [
+    ("tagged", "Tagged", tagged),
+    ("queued", "Queued", sources|map(attribute="queued")|sum),
+    ("running", "Running", sources|map(attribute="running")|sum),
+    ("failed", "Failed", sources|map(attribute="failed")|sum),
+    ("untracked", "No job", sources|map(attribute="untracked")|sum)
+  ] %}
+  <dl class="totals">
+    <div><dt>Total images</dt><dd>{{ images }}</dd></div>
+    <div><dt>Posts</dt><dd>{{ sources|map(attribute="posts")|sum }}</dd></div>
+    <div><dt>Uploading</dt><dd>{{ sources|map(attribute="uploading")|sum }}</dd></div>
+  </dl>
+
+  <section class="image-panel">
+    <h2 class="section-title">Tagging status
+      {% if images %}<span>{{ (100 * tagged / images)|round(1) }}% tagged</span>{% endif %}
+    </h2>
+    <div class="status-bar" aria-hidden="true">
+      {% for key, label, count in states %}
+        {% if count %}<span class="{{ key }}" style="flex: {{ count }}"></span>{% endif %}
+      {% endfor %}
+    </div>
+    <dl class="status-counts">
+      {% for key, label, count in states %}
+      <div class="{{ key }}"><dt>{{ label }}</dt><dd>{{ count }}</dd></div>
+      {% endfor %}
+    </dl>
+  </section>
+
+  <section class="image-panel">
+    <h2 class="section-title">Websites</h2>
+    {% if sources %}
+    <p class="app-subtitle">Last ingest shows when the newest image was added, in UTC.</p>
+    {% for site in sources %}
+    <article class="site-row">
+      <div>
+        <h3>{{ "X" if site.source == "x" else (site.source or "Unknown")|capitalize }}</h3>
+        <p class="app-subtitle">Last ingest · {{ site.last_ingest or "Never" }}</p>
+      </div>
+      <dl>
+        <div><dt>Images</dt><dd>{{ site.images }}</dd></div>
+        <div><dt>Posts</dt><dd>{{ site.posts }}</dd></div>
+        <div><dt>Tagged</dt><dd>{{ site.tagged }}</dd></div>
+        <div><dt>Failed</dt><dd class="{{ 'failure' if site.failed else '' }}">{{ site.failed }}</dd></div>
+      </dl>
+    </article>
+    {% endfor %}
+    {% else %}
+    <p class="app-subtitle">No images yet. Websites will appear here after your first import.</p>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>

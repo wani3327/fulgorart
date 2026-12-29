@@ -10,7 +10,7 @@ use fulgorart_db::recognition::{valid_name, Results, WorkerImage};
 use minijinja::context;
 use serde::Deserialize;
 
-use crate::{index::card_view, render_template, AppState};
+use crate::{index, render_template, AppState};
 
 pub fn internal(error: impl std::fmt::Debug) -> StatusCode {
     tracing::error!(?error, "Recognition request failed");
@@ -138,21 +138,22 @@ pub async fn decide(
 }
 
 pub async fn review(
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Query(page): Query<Page>,
 ) -> Result<Html<String>, StatusCode> {
     let mut images = state
         .db
-        .review_page(page.after, page.references)
+        .review_page(page.after, page.references, index::rating_limit(&headers))
         .await
         .map_err(internal)?;
-    let next = (images.len() > 24).then(|| images[23].id);
+    let next = (images.len() > 24).then(|| images[23].asset.id);
     images.truncate(24);
     let mut items = vec![];
-    for image in images {
-        let reference = state.db.reference(image.id).await.map_err(internal)?;
-        let suggestions = state.db.suggestions(image.id).await.map_err(internal)?;
-        let card = card_view(&state, &image, 1).await;
+    for card in index::cards(&state, &images, index::cookie(&headers, "fa-blur") == "1").await {
+        let reference = state.db.reference(card.id).await.map_err(internal)?;
+        let suggestions = state.db.suggestions(card.id).await.map_err(internal)?;
+
         items.push(context! { card, reference, suggestions });
     }
     render_template(
