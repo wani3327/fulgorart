@@ -271,37 +271,6 @@ impl Db {
 
     // ---- Post / Author ----
 
-    pub async fn upsert_author(
-        &self,
-        source_type: &str,
-        source_author_id: &str,
-        name: Option<&str>,
-        url: Option<&str>,
-    ) -> Result<AuthorRow> {
-        sqlx::query(
-            "INSERT INTO author (source_type, source_author_id, name, url)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(source_type, source_author_id) DO UPDATE SET
-               name = COALESCE(excluded.name, author.name),
-               url = COALESCE(excluded.url, author.url),
-               updated_at = datetime('now')",
-        )
-        .bind(source_type)
-        .bind(source_author_id)
-        .bind(name)
-        .bind(url)
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query_as::<_, AuthorRow>(
-            "SELECT * FROM author WHERE source_type = ? AND source_author_id = ?",
-        )
-        .bind(source_type)
-        .bind(source_author_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
 
     pub async fn upsert_author_with_profile(
         &self,
@@ -500,13 +469,6 @@ impl Db {
         Ok(row)
     }
 
-    pub async fn get_image_asset_by_sha256(&self, sha256: &str) -> Result<Option<ImageAssetRow>> {
-        let row = sqlx::query_as::<_, ImageAssetRow>("SELECT * FROM image_asset WHERE sha256 = ?")
-            .bind(sha256)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row)
-    }
 
     pub async fn list_image_assets(&self, page: i64, per_page: i64) -> Result<Vec<ImageAssetRow>> {
         let offset = (page - 1) * per_page;
@@ -551,7 +513,8 @@ impl Db {
     /// the post), plus how many of the post's images match the filter.
     /// Takes `limit`/`offset` rather than a page so callers can fetch one extra
     /// row to learn whether there's a next page without shifting the offset.
-    pub async fn list_image_groups(
+    #[cfg(test)]
+    async fn list_image_groups(
         &self,
         include_tags: &[String],
         exclude_tags: &[String],
@@ -567,7 +530,8 @@ impl Db {
     }
 
     /// Images of one post that match the filter, in post order.
-    pub async fn list_post_images(
+    #[cfg(test)]
+    async fn list_post_images(
         &self,
         post_id: i64,
         include_tags: &[String],
@@ -607,7 +571,7 @@ impl Db {
         self.insert_tag(name, category).await
     }
 
-    pub async fn get_tag_by_name(&self, name: &str) -> Result<Option<TagRow>> {
+    async fn get_tag_by_name(&self, name: &str) -> Result<Option<TagRow>> {
         let row = sqlx::query_as::<_, TagRow>("SELECT * FROM tag WHERE name = ?")
             .bind(name)
             .fetch_optional(&self.pool)
@@ -618,7 +582,8 @@ impl Db {
     /// Tags matching `query` for search autocomplete: names starting with it
     /// first, then names containing it, each by how many images use the tag.
     /// Tags no image uses are left out.
-    pub async fn suggest_tags(&self, query: &str, limit: i64) -> Result<Vec<TagSuggestion>> {
+    #[cfg(test)]
+    async fn suggest_tags(&self, query: &str, limit: i64) -> Result<Vec<TagSuggestion>> {
         self.visible_tag_suggestions(query, limit, None).await
     }
 
@@ -657,7 +622,7 @@ impl Db {
 
     // ---- TagJob ----
 
-    pub async fn insert_tag_job(&self, image_id: i64) -> Result<TagJobRow> {
+    async fn insert_tag_job(&self, image_id: i64) -> Result<TagJobRow> {
         sqlx::query_as::<_, TagJobRow>(
             "INSERT INTO tag_job (image_id, status)
              SELECT a.id, 'uploaded' FROM image_asset a
