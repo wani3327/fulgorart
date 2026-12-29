@@ -85,6 +85,7 @@ pub struct SignedRequest {
 pub struct UploadUrls {
     pub original: SignedRequest,
     pub preview: SignedRequest,
+    pub carousel: Option<SignedRequest>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Upload {

@@ -302,7 +302,8 @@ mod tests {
                 "video/original",
                 "video/thumbnail",
                 "video/original",
-                "video/thumbnail"
+                "video/thumbnail",
+                "video/carousel"
             ]
         );
         Ok(())

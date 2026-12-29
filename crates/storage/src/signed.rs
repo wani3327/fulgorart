@@ -1,7 +1,7 @@
 //! Direct R2 transfers. The worker only receives grants for the two keys
 //! allocated by its claim. Never include signed requests in errors or logs.
 
-use super::{original_key, thumbnail_content_type, thumbnail_key, R2Client};
+use super::{carousel_key, original_key, thumbnail_content_type, thumbnail_key, R2Client};
 use anyhow::{anyhow, bail, ensure, Result};
 use aws_sdk_s3::presigning::{PresignedRequest, PresigningConfig};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -80,6 +80,14 @@ impl R2Client {
                     Some(checksum(sha256_hex)?),
                 )
                 .await?,
+            carousel: if content_type.starts_with("image/") {
+                Some(
+                    self.sign_put(carousel_key(key_base), "image/webp", None)
+                        .await?,
+                )
+            } else {
+                None
+            },
             preview: self
                 .sign_put(
                     thumbnail_key(key_base),
@@ -205,8 +213,10 @@ pub async fn download_signed(request: &SignedRequest) -> Result<Bytes> {
 
 #[cfg(feature = "preview")]
 async fn upload_signed(urls: &UploadUrls, original: Body, preview: super::Preview) -> Result<()> {
-    // Start the small preview first, so both PUTs can start before the
-    // initial grants expire even when a large video takes longer to stream.
+    // Send the smaller previews before streaming a potentially large original.
+    if let (Some(request), Some(bytes)) = (&urls.carousel, preview.carousel) {
+        transfer(request, Body::Bytes(bytes.into())).await?;
+    }
     transfer(&urls.preview, Body::Bytes(preview.thumbnail.into())).await?;
     transfer(&urls.original, original).await?;
     Ok(())
@@ -269,6 +279,7 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(urls.carousel.is_none());
         for (request, key, content_type) in [
             (&urls.original, "original", "video/mp4"),
             (&urls.preview, "thumbnail", "image/gif"),
@@ -344,6 +355,10 @@ mod tests {
                     StatusCode::OK
                 }
             }))
+            .route("/media/attempt/carousel",put(|headers:HeaderMap, body:Bytes|async move {
+                assert_eq!(headers["content-type"],"image/webp");
+                assert_eq!(body,"carousel");
+            }))
             .route("/media/attempt/thumbnail",put(|headers:HeaderMap, body:Bytes|async move {
                 assert_eq!(headers["content-type"],"image/webp");
                 assert_eq!(body,"preview");
@@ -358,11 +373,18 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(urls
+            .carousel
+            .as_ref()
+            .unwrap()
+            .url
+            .contains("/attempt/carousel?"));
         let preview = || crate::Preview {
             content_type: "image/png",
             width: 1,
             height: 1,
             thumbnail: b"preview".to_vec(),
+            carousel: Some(b"carousel".to_vec()),
         };
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), &original).unwrap();
