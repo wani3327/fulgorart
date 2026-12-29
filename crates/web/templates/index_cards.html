@@ -1,6 +1,6 @@
 {% for image in images %}
-<div class="masonry-card"{% if image.group_size > 1 %} data-post-id="{{ image.post_id }}"{% endif %}>
-  <a {% if image.group_size > 1 %}aria-haspopup="dialog" aria-label="Browse post with {{ image.group_size }} items" {% endif %}href="/image/{{ image.id }}{{ suffix }}"><img {% if image.blurred %}class="blurred"{% endif %} src="{{ image.url }}"{% if image.width and image.height %} width="{{ image.width }}" height="{{ image.height }}"{% endif %}{% if loop.index <= eager_count %} loading="eager" fetchpriority="high"{% else %} loading="lazy"{% endif %} decoding="async" alt="{{ 'Video' if image.video else 'Image' }} {{ image.id }}"/></a>
+<div class="masonry-card"{% if image.post_id is not none %} data-post-id="{{ image.post_id }}"{% endif %}>
+  <a href="/image/{{ image.id }}{{ suffix }}"><img {% if image.blurred %}class="blurred"{% endif %} src="{{ image.url }}"{% if image.width and image.height %} width="{{ image.width }}" height="{{ image.height }}"{% endif %}{% if loop.index <= eager_count %} loading="eager" fetchpriority="high"{% else %} loading="lazy"{% endif %} decoding="async" alt="{{ 'Video' if image.video else 'Image' }} {{ image.id }}"/></a>
   {% if image.video %}<span class="video-badge" aria-hidden="true">▶ Video</span>{% endif %}
   {% if image.group_size > 1 %}<span class="group-badge">{{ image.group_size }}</span>{% endif %}
 </div>

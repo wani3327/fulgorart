@@ -64,6 +64,7 @@
 
   function appendCards(container) {
     const cards = Array.from(container.children);
+    for (const card of cards) card.querySelector('a').setAttribute('aria-haspopup', 'dialog');
     const fragments = distribute(cards, columnHeights);
     cardCount += cards.length;
     leftColumn.appendChild(fragments[0]);
@@ -93,13 +94,14 @@
     current.removeAttribute('inert');
     slides.style.transform = 'translateX(' + (-100 * index) + '%)';
     position.textContent = (index + 1) + ' / ' + total;
+    earlier.hidden = later.hidden = total === 1;
     earlier.disabled = index === 0;
     later.disabled = index === total - 1;
     details.href = current.querySelector('a').href;
   }
 
   gallery.addEventListener('click', async event => {
-    const card = event.target.closest('[data-post-id]');
+    const card = event.target.closest('.masonry-card');
     if (!card || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     const controller = new AbortController();
@@ -107,9 +109,17 @@
     index = 0;
     slides.style.transform = '';
     position.textContent = 'Loading…';
-    earlier.disabled = later.disabled = true;
+    earlier.hidden = later.hidden = true;
     details.href = card.querySelector('a').href;
     popup.showModal();
+    // A single search result can still belong to a larger post.
+    if (!card.dataset.postId) {
+      const slide = card.cloneNode(true);
+      slide.querySelector('a').removeAttribute('aria-haspopup');
+      slides.append(slide);
+      select(0);
+      return;
+    }
     try {
       const response = await fetch('/api/posts/' + card.dataset.postId + '/cards' + suffix,
         { signal: controller.signal });
