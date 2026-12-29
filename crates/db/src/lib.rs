@@ -1,3 +1,4 @@
+pub mod recognition;
 mod worker;
 pub type SqliteRepository = Db;
 mod dashboard;
@@ -640,34 +641,6 @@ impl Db {
     }
 
     // ---- ImageTag ----
-
-    pub async fn insert_image_tag(
-        &self,
-        image_id: i64,
-        tag_id: i64,
-        source: &str,
-        score: Option<f64>,
-    ) -> Result<ImageTagRow> {
-        Ok(sqlx::query_as(
-            "INSERT INTO image_tag (image_id, tag_id, source, score) VALUES (?, ?, ?, ?)
-             ON CONFLICT(image_id, tag_id) DO UPDATE SET source = excluded.source, score = excluded.score RETURNING *"
-        )
-        .bind(image_id)
-        .bind(tag_id)
-        .bind(source)
-        .bind(score)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
-    pub async fn delete_image_tag(&self, image_id: i64, tag_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM image_tag WHERE image_id = ? AND tag_id = ?")
-            .bind(image_id)
-            .bind(tag_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
 
     pub async fn get_image_tags(&self, image_id: i64) -> Result<Vec<TagRow>> {
         let rows = sqlx::query_as::<_, TagRow>(

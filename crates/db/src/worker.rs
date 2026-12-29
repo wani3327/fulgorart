@@ -505,15 +505,7 @@ impl TagRepository for Db {
                 .bind(p.category)
                 .fetch_one(&mut *tx)
                 .await?;
-                sqlx::query(
-                    "INSERT INTO image_tag(image_id,tag_id,source,score) VALUES(?,?,'wd14',?)
-                     ON CONFLICT(image_id,tag_id) DO NOTHING",
-                )
-                .bind(image)
-                .bind(tag)
-                .bind(p.score)
-                .execute(&mut *tx)
-                .await?;
+                crate::recognition::automatic(&mut tx, image, tag, "wd14", Some(p.score)).await?;
             }
         }
         tx.commit().await?;

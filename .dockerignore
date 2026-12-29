@@ -4,6 +4,7 @@ target/
 data/
 lost+found/
 *.swp
+worker/
 gha-creds-*.json
 .env*
 **/.env*

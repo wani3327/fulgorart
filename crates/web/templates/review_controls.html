@@ -1,0 +1,16 @@
+{% if suggestions %}
+<div class="suggestions" data-image="{{ id }}">
+  {% for name, sources in suggestions|groupby("name", case_sensitive=true) %}
+  <div class="controls proposal" data-tag="{{ sources[0].tag_id }}">
+    <div>
+      <strong>{{ name }}</strong><br/>
+      {% for suggestion in sources %}
+      <small class="muted" title="{{ suggestion.version }}">{{ suggestion.source }}{% if suggestion.score is not none %} · {{ suggestion.score|round(3) }}{% endif %}</small>{% if not loop.last %} · {% endif %}
+      {% endfor %}
+    </div>
+    <button type="button" data-choice="accept">Accept</button>
+    <button type="button" data-choice="reject">Reject</button>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}

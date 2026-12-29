@@ -60,6 +60,8 @@ pub async fn image(
         (None, None)
     };
     let artist = crate::artist::get(&state.db, meta.author_id).await?;
+    let suggestions = state.db.suggestions(id).await.map_err(internal)?;
+    let reference = state.db.reference(id).await.map_err(internal)?;
     let tags = state.db.image_tag_details(id).await.map_err(internal)?;
     let (previous, next) = state
         .db
@@ -90,7 +92,7 @@ pub async fn image(
     render_template(
         "image.html",
         context! {
-            id, asset, meta, artist, size, url, playback, poster, tags, siblings, previous, next,
+            id, asset, meta, artist, size, url, playback, poster, tags, suggestions, reference, siblings, previous, next,
             suffix => query.suffix()?,
             blurred => query.blur && meta.rating_rank != 0, trash => filter.trash,
         },

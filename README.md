@@ -19,6 +19,10 @@ the web server over HTTPS for metadata and job claims. It reads files on its
 own machine and transfers media directly to R2 with short-lived signed requests.
 Keep each downloader's archive, cache and staging directory on that machine.
 
+## Optional desktop recognition
+
+[Set up the desktop worker](worker/README.md) to map Pixiv tags, run PixAI v1.0 alongside WD14 and match character references with CCIP. The web UI has a **Review tags** queue and per-image reference controls. Models and cached vectors stay on your desktop.
+
 ## Configuration
 
 Keep these files in `config/` next to `compose.yaml`. For native runs, use
