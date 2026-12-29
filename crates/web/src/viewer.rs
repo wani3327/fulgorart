@@ -39,22 +39,28 @@ pub async fn image(
         .source_post_url
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
     let original = original_key(&asset.s3_key_base);
-    let url = resolve_image_url(
-        &state,
-        &original,
-        &asset.content_type,
-        asset.filename.as_deref().unwrap_or("image"),
-    )
-    .await;
+    let url = if matches!(state.storage, fulgorart_storage::MediaStorage::Local(_)) {
+        format!("/media/{id}/original")
+    } else {
+        resolve_image_url(
+            &state,
+            &original,
+            &asset.content_type,
+            asset.filename.as_deref().unwrap_or("image"),
+        )
+        .await
+    };
     // The download URL has attachment disposition. Sign an inline URL for
     // playback separately so it cannot replace the cached download link.
     let (playback, poster) = if asset.content_type.starts_with("video/") {
         let ttl = std::time::Duration::from_secs(crate::IMAGE_URL_TTL_SECS);
-        let stream = state
-            .storage
-            .presigned_playback_url(&original, ttl, &asset.content_type)
-            .await
-            .map_err(internal)?;
+        let stream = if let Ok(r2) = state.storage.r2() {
+            r2.presigned_playback_url(&original, ttl, &asset.content_type)
+                .await
+                .map_err(internal)?
+        } else {
+            url.clone()
+        };
         (Some(stream), Some(thumbnail_url(&state, &asset).await))
     } else {
         (None, None)

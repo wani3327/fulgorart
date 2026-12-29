@@ -18,6 +18,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
+      - run: python3 tests/local_storage.py target/debug
       - name: Test distributed workers with the container's ONNX Runtime
         run: |
           docker_arg() { sed -n "s/^ARG $1=//p" crates/cli/Dockerfile; }
@@ -69,3 +70,4 @@ jobs:
           if [[ "$FEATURES" != *import* ]]; then exclude 'webp|libwebp-sys|jpeg-decoder|fulgorart-ingestor'; fi
           if [[ "$FEATURES" != *tag* ]]; then exclude 'ort|ort-sys|fulgorart-tagger'; fi
           cargo test "${args[@]}"
+          cargo test -p fulgorart-engine --locked --no-default-features --features "$FEATURES"

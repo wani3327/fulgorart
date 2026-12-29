@@ -71,6 +71,7 @@ impl Summary {
         match result {
             Ok(ImportOutcome::Uploaded { image_id, key }) => {
                 self.uploaded += 1;
+                crate::session::emit(crate::session::Event::Imported(image_id));
                 report!(
                     "uploaded path={} image_id={image_id} key={key}",
                     path.display()

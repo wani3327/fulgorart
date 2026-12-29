@@ -621,3 +621,19 @@ mod tests {
         Ok(())
     }
 }
+
+impl Db {
+    pub async fn edit_local_metadata(&self, id: i64, title: &str, caption: &str) -> Result<()> {
+        let n=sqlx::query("UPDATE post SET title=?,caption=? WHERE source_type='local' AND id=(SELECT post_id FROM image_asset WHERE id=? AND deleted_at IS NULL AND upload_expires_at IS NULL)")
+            .bind(title).bind(caption).bind(id).execute(&self.pool).await?;
+        anyhow::ensure!(n.rows_affected() == 1, "Only local posts can be edited");
+        Ok(())
+    }
+
+    pub async fn retry_failed_tag(&self, id: i64) -> Result<()> {
+        let n=sqlx::query("UPDATE tag_job SET status='uploaded',error=NULL,updated_at=datetime('now') WHERE status='failed' AND id=(SELECT MAX(id) FROM tag_job WHERE image_id=?) AND EXISTS(SELECT 1 FROM image_asset WHERE id=? AND deleted_at IS NULL AND content_type NOT LIKE 'video/%')")
+            .bind(id).bind(id).execute(&self.pool).await?;
+        anyhow::ensure!(n.rows_affected() == 1, "No failed tag job");
+        Ok(())
+    }
+}

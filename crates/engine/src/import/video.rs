@@ -1,12 +1,15 @@
 //! Local video probing and animated GIF previews. Keep FFmpeg out of image imports.
 
 use std::path::Path;
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
 use fulgorart_storage::Preview;
 use serde::Deserialize;
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
+#[cfg(not(target_os = "android"))]
+use tokio::process::Command;
 
 use super::files;
 
@@ -15,6 +18,7 @@ const EXTENSIONS: &[&str] = &[
 ];
 // Limit input to local media containers. In particular, never open a playlist
 // or fetch a remote resource referenced by a file in an import directory.
+#[cfg(not(target_os = "android"))]
 const INPUT_OPTIONS: &[&str] = &[
     "-v",
     "error",
@@ -46,6 +50,15 @@ pub(super) async fn is_video_input(path: &Path) -> Result<bool> {
     Ok(image::guess_format(&header[..n]).is_err())
 }
 
+// The Android importer stages both outputs using the packaged FFmpeg libraries.
+#[cfg(target_os = "android")]
+async fn run(tool: &str, _args: &[&str], path: &Path, _output: &[&str]) -> Result<Vec<u8>> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{tool}.tmp"));
+    Ok(tokio::fs::read(std::path::PathBuf::from(name)).await?)
+}
+
+#[cfg(not(target_os = "android"))]
 async fn run(tool: &str, args: &[&str], path: &Path, output: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = Command::new(tool);
     cmd.env(

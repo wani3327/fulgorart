@@ -1,0 +1,34 @@
+[package]
+name = "fulgorart-engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fulgorart-db = { optional = true, path = "../db" }
+fulgorart-storage = { default-features = false, path = "../storage" }
+fulgorart-tagger = { optional = true, path = "../tagger" }
+fulgorart-ingestor = { optional = true, path = "../ingestor" }
+async-trait = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing.workspace = true
+fulgorart-core = { path = "../core" }
+sha2 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
+image = { optional = true, version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+bytes = "1"
+reqwest = { version = "0.13", features = ["json", "socks", "stream"], optional = true }
+
+[features]
+default = ["import", "tag", "sqlite", "remote"]
+import = ["dep:fulgorart-ingestor", "fulgorart-storage/preview", "dep:image", "dep:sha2", "dep:hex"]
+tag = ["dep:fulgorart-tagger", "dep:reqwest"]
+sqlite = ["dep:fulgorart-db"]
+remote = ["dep:reqwest"]
+
+[dev-dependencies]
+tempfile = "3"
+axum = "0.7"

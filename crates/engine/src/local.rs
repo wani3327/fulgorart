@@ -9,7 +9,7 @@ use fulgorart_core::repository::ImportRepository;
 use crate::import::files::{is_image, walk, Summary};
 use crate::import::{import_local_file, video, ImportAuthor, ImportPost, MediaStore};
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, ClapArgs, serde::Deserialize)]
 pub struct Args {
     /// Image, video or directory to scan recursively. Videos require FFmpeg and use manual tags
     path: PathBuf,
@@ -110,6 +110,7 @@ fn inputs(path: &Path, summary: &mut Summary) -> Result<Vec<PathBuf>> {
 }
 
 pub async fn run(args: Args) -> Result<()> {
+    source_type(&args.source_type).map_err(anyhow::Error::msg)?;
     let mut summary = Summary::default();
     let files = inputs(&args.path, &mut summary)?;
     let backend = crate::backend::connect(false).await?;

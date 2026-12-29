@@ -43,3 +43,7 @@ secrets.env
 gallery-dl.json
 !/deploy/config.example/secrets.env
 !/deploy/config.example/gallery-dl.json
+/android/.gradle/
+/android/.kotlin/
+/android/**/build/
+/android/local.properties

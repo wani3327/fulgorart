@@ -1,6 +1,6 @@
 # fulgorart
 
-A personal art collection manager that grabs liked images from SNS, stores them in Cloudflare R2, tags them with WD14, and exposes a web UI for browsing and manual tag edits.
+A personal art collection manager that grabs liked images from SNS, stores them on disk or in Cloudflare R2, tags them with WD14, and exposes a web UI for browsing and manual tag edits.
 
 ## Architecture
 
@@ -8,16 +8,60 @@ A personal art collection manager that grabs liked images from SNS, stores them 
 |---|---|
 | `crates/core` | Shared configuration loader and domain types |
 | `crates/db` | SQLite access layer and DB config |
-| `crates/storage` | Cloudflare R2 / S3 client and R2 config |
+| `crates/storage` | Local filesystem, R2 / S3 client, signed transfers and previews |
 | `crates/ingestor` | Independent image-grabber app; lib returns liked images as bytes, bin saves them to a directory |
 | `crates/tagger` | WD14 inference library |
 | `crates/web` | Axum gallery, browser API and optional worker API |
-| `crates/cli` | Import, queued tagging and standalone predictions |
+| `crates/engine` | Shared import, queue and prediction workflows |
+| `crates/cli` | Desktop command-line entry point |
+| `crates/android` | JNI bridge and native library operations |
+| [Android](android/README.md) | Kotlin and Jetpack Compose application |
 
 The web server and local CLI use the same SQLite file. A remote CLI connects to
 the web server over HTTPS for metadata and job claims. It reads files on its
 own machine and transfers media directly to R2 with short-lived signed requests.
 Keep each downloader's archive, cache and staging directory on that machine.
+
+## New local library on PC
+
+Create `config/config.toml` in the project directory with these settings.
+
+```toml
+[database]
+backend = "sqlite"
+path = "./data/fulgorart.db"
+
+[storage]
+backend = "local"
+path = "./data/media"
+```
+
+Run both commands from the same directory. The gallery listens on port 3000
+on all interfaces. Set `FULGORART_WEB_PASSWORD` before allowing network access.
+
+```sh
+cargo run -p fulgorart-cli -- import local /path/to/art
+cargo run -p fulgorart-web
+```
+
+This configuration needs no R2 credentials. The filesystem stores original
+bytes and previews under generated keys. Use a dedicated, private media
+directory outside your import folders. Back it up with the SQLite database.
+For Compose, set both paths under the shared `/data` volume.
+The web server serves local originals and thumbnails via its existing auth
+middleware, including byte ranges for videos. Remote worker routes require R2.
+
+### Storage compatibility
+
+Omitting `storage.backend` keeps the existing R2 behavior. Set it to `"r2"`
+to select R2 explicitly. Migration 009 records the library location on first
+use, using the canonical local path or the R2 endpoint and bucket.
+Use the same location in each process. Existing libraries containing media
+must open with their original R2 settings. A different location requires a
+separate database. Changing settings does not copy or synchronize libraries.
+Stop old writers and back up the database and media before upgrading.
+
+For Android setup, sharing, tagging and APK builds see the [Android guide](android/README.md).
 
 ## Configuration
 
@@ -339,7 +383,7 @@ with its original creation time. Uploads in progress are counted separately.
   hidden by filters or content limits. Review the total before confirming.
   If another tab changes the contents, reload and confirm again.
   The library removes the media records, tag assignments and tagging jobs,
-  then deletes unshared originals and previews from R2. The web app's R2
+  then deletes unshared originals and previews from the configured store. The web app's R2
   credentials need object deletion permission. If cleanup fails or is
   interrupted, return to **Trash** and select **Retry cleanup**. This only
   retries pending files. Newly trashed items remain restorable.
@@ -379,7 +423,7 @@ docker compose run --rm -v "$PWD/media:/media:ro" cli import local /media
 
 The CLI scans folders recursively and accepts a mix of images and videos.
 Original files stay on disk. Each new item gets a SQLite record, and the CLI
-uploads the original and its thumbnail to R2. If a file fails, the CLI continues
+saves the original and its thumbnail to the configured store. If a file fails, the CLI continues
 with the remaining files and exits with an error.
 
 - **Images** (JPEG, PNG, GIF and WebP) get WebP thumbnails up to 480 pixels

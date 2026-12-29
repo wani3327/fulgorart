@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::import::files::{is_image, walk, Summary};
 use crate::import::{self, ImportImage, ImportOutcome, MediaStore};
 
-#[derive(Debug, Clone, ClapArgs)]
+#[derive(Debug, Clone, ClapArgs, serde::Deserialize)]
 pub struct Args {
     /// Directory containing files downloaded by gallery-dl (searched recursively)
     pub image_dir: PathBuf,
@@ -108,8 +108,13 @@ async fn import_items(
             };
             let db = Arc::clone(&db);
             let store = Arc::clone(&store);
+            let context = crate::session::CURRENT.try_with(Arc::clone).ok();
             tasks.spawn(async move {
-                let result = import_file(db.as_ref(), store.as_ref(), &item).await;
+                let work = import_file(db.as_ref(), store.as_ref(), &item);
+                let result = match context {
+                    Some(s) => crate::session::CURRENT.scope(s, work).await,
+                    None => work.await,
+                };
                 (item, result)
             });
         }

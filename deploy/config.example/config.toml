@@ -14,6 +14,10 @@ level = "info"
 max_size_mib = 50
 
 [storage]
+# For a new filesystem library, set backend = "local" and uncomment path.
+# Mount the same persistent media directory in both the CLI and web containers.
+backend = "r2"
+# path = "/data/media"
 bucket = "my-bucket"
 endpoint = "https://example.r2.cloudflarestorage.com"
 

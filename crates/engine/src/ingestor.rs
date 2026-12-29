@@ -44,7 +44,7 @@ pub enum XCommand {
     Login,
 }
 
-#[derive(Debug, Clone, ClapArgs)]
+#[derive(Debug, Clone, ClapArgs, serde::Deserialize)]
 pub struct IngestOptions {
     /// Stop after this many pages of likes (0 = no limit). The source API may
     /// bill per post read, so the default keeps a run small
@@ -82,6 +82,9 @@ pub async fn run(args: Args) -> Result<()> {
 /// X app settings; the token file defaults to sitting next to the DB, so it
 /// lives in the same volume in Docker.
 fn x_config() -> Result<XAppConfig> {
+    if let Ok(x) = crate::session::CURRENT.try_with(|s| s.x.clone()) {
+        return Ok(x);
+    }
     let config = fulgorart_core::config::get();
     XAppConfig::from_config(&config.ingest.x, config.data_dir().join("x-token.json"))
 }
@@ -149,7 +152,7 @@ pub struct IngestSummary {
 
 /// Walk liked posts newest-first and import the ones not in the DB yet.
 /// A dry run performs source lookups without downloading or storing media.
-pub async fn ingest(
+async fn ingest(
     adapter: &dyn SourceAdapter,
     db: &dyn ImportRepository,
     store: &dyn MediaStore,
