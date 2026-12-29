@@ -107,6 +107,19 @@
 <div class="gallery-sentinel" id="gallery-sentinel"></div>
 <button id="retry" hidden>Loading failed. Retry</button>
 </main>
+<dialog id="carousel" aria-label="Post thumbnails">
+  <div class="carousel-bar">
+    <span id="position" role="status"></span>
+    <button id="dismiss" aria-label="Close carousel" autofocus>✕</button>
+  </div>
+  <div id="slides"></div>
+  <div class="carousel-actions">
+    <button id="earlier" aria-label="Previous thumbnail">←</button>
+    <a class="action" id="details">↑ Open details</a>
+    <button id="later" aria-label="Next thumbnail">→</button>
+  </div>
+  <small>Swipe sideways to browse · Down to close</small>
+</dialog>
 <script src="/assets/gallery.js"></script>
 </body>
 </html>
