@@ -72,10 +72,7 @@ impl TagRepository for Db {
     async fn complete_tag_job(&self, result: TagResult) -> Result<()> {
         let mut tx = self.writer().await?;
         if let Some(image) = finish(&mut tx, &result.lease, "tagged", None).await? {
-            sqlx::query("DELETE FROM image_tag WHERE image_id=? AND source='wd14'")
-                .bind(image)
-                .execute(&mut *tx)
-                .await?;
+            crate::recognition::clear_model(&mut tx, image, "wd14").await?;
             for p in result.predictions {
                 let tag: i64 = sqlx::query_scalar(
                     "INSERT INTO tag(name,category) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET

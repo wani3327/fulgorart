@@ -134,8 +134,18 @@ pub(crate) async fn automatic(
     source: &str,
     score: Option<f64>,
 ) -> Result<()> {
-    // Keep WD tags when the same general tag comes from both models.
-    // Otherwise a later PixAI refresh could erase a WD prediction.
+    if matches!(source, "wd14" | "pixai") {
+        sqlx::query(
+            "INSERT INTO model_prediction(image_id,tag_id,source,score) VALUES (?,?,?,?)
+                     ON CONFLICT(image_id,tag_id,source) DO UPDATE SET score=excluded.score",
+        )
+        .bind(image)
+        .bind(tag)
+        .bind(source)
+        .bind(score)
+        .execute(&mut *conn)
+        .await?;
+    }
     let result = sqlx::query(
         "INSERT INTO image_tag(image_id, tag_id, source, score)
          SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS
@@ -153,6 +163,35 @@ pub(crate) async fn automatic(
     if result.rows_affected() > 0 {
         clear_suggestions(conn, image, tag).await?;
     }
+    Ok(())
+}
+
+// Refresh one model without losing overlapping predictions from the other.
+pub(crate) async fn clear_model(
+    conn: &mut SqliteConnection,
+    image: i64,
+    source: &str,
+) -> Result<()> {
+    sqlx::query("DELETE FROM model_prediction WHERE image_id=? AND source=?")
+        .bind(image)
+        .bind(source)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM image_tag WHERE image_id=? AND source=?")
+        .bind(image)
+        .bind(source)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO image_tag(image_id,tag_id,source,score)
+         SELECT p.image_id,p.tag_id,p.source,p.score FROM model_prediction p
+         WHERE p.image_id=? AND NOT EXISTS
+         (SELECT 1 FROM rejected_tag r WHERE r.image_id=p.image_id AND r.tag_id=p.tag_id)
+         ORDER BY p.source DESC",
+    )
+    .bind(image)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -261,10 +300,7 @@ impl Db {
             .await?;
         ensure!(sha == batch.sha256, "image changed");
         if batch.source == "pixai" {
-            sqlx::query("DELETE FROM image_tag WHERE image_id=? AND source='pixai'")
-                .bind(image)
-                .execute(&mut *tx)
-                .await?;
+            clear_model(&mut tx, image, "pixai").await?;
         }
         for pred in &batch.predictions {
             let tag: i64 = sqlx::query_scalar(
@@ -473,6 +509,38 @@ mod tests {
         batch.predictions.clear();
         db.save_results(id, &batch).await.unwrap();
         assert_eq!(db.get_image_tags(id).await.unwrap()[0].id, tag);
+    }
+
+    #[tokio::test]
+    async fn stores_both_models_and_restores_overlap_on_refresh() {
+        let (db, id) = fixture().await;
+        let tag = db
+            .get_or_create_tag("blue_hair", Some("general"))
+            .await
+            .unwrap();
+        db.insert_image_tag(id, tag.id, "wd14", Some(0.8))
+            .await
+            .unwrap();
+        db.insert_image_tag(id, tag.id, "pixai", Some(0.9))
+            .await
+            .unwrap();
+        let predictions = db.image_model_predictions(id).await.unwrap();
+        assert_eq!(predictions.len(), 2);
+        assert_eq!(
+            predictions
+                .iter()
+                .find(|p| p.source == "pixai")
+                .unwrap()
+                .score,
+            Some(0.9)
+        );
+        let mut tx = db.writer().await.unwrap();
+        clear_model(&mut tx, id, "wd14").await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(db.image_model_predictions(id).await.unwrap().len(), 1);
+        assert_eq!(db.get_image_tags(id).await.unwrap()[0].name, "blue_hair");
+        db.delete_image_tag(id, tag.id).await.unwrap();
+        assert!(db.image_model_predictions(id).await.unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -239,7 +239,10 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, St
 }
 
 async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, StatusCode> {
-    if !matches!(name.as_str(), "gallery.js" | "viewer.js" | "review.js") {
+    if !matches!(
+        name.as_str(),
+        "gallery.js" | "viewer.js" | "review.js" | "tag-model.js"
+    ) {
         return Err(StatusCode::NOT_FOUND);
     }
     let path = FsPath::new(env!("CARGO_MANIFEST_DIR"))

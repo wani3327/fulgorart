@@ -107,17 +107,29 @@
       </form>
       {% endif %}
     </div>
+    <label for="tag-model">Show automatic tags</label>
+    <p class="muted">This changes the tags displayed here. Gallery search uses tags from all models.</p>
+    <select id="tag-model">
+      <option value="all">All models</option>
+      <option value="wd14">WD14</option>
+      <option value="pixai">PixAI</option>
+    </select>
     <div id="tags">
     {% for tag in tags %}
       {% if loop.first or tag.category != loop.previtem.category %}
-        <h3>{{ (tag.category or "Uncategorized")|capitalize }}</h3>
+        <h3 class="tag-category">{{ (tag.category or "Uncategorized")|capitalize }}</h3>
       {% endif %}
-      <span class="tag">
+      <span class="tag" data-tag-source="{{ tag.source }}" data-tag-id="{{ tag.id }}">
         <a href="/?tag={{ tag.name|urlencode }}">{{ tag.name }}</a>
         <small>{{ tag.source|upper if tag.source == "wd14" else tag.source|capitalize }}{% if tag.score is not none %} {{ (100 * tag.score)|round(1) }}%{% endif %}</small>
         {% if not trash %}<button type="button" class="remove-tag" data-tag-id="{{ tag.id }}" aria-label="Remove {{ tag.name }}">×</button>{% endif %}
       </span>
     {% endfor %}
+    </div>
+    <div id="model-predictions" data-editable="{{ 'false' if trash else 'true' }}" hidden>
+      {% for tag in model_predictions %}
+      <span data-id="{{ tag.id }}" data-source="{{ tag.source }}" data-name="{{ tag.name }}" data-category="{{ tag.category or 'Uncategorized' }}" data-score="{{ tag.score if tag.score is not none else '' }}"></span>
+      {% endfor %}
     </div>
   </section>
   {% if not trash and not playback %}
@@ -167,6 +179,7 @@
 </dialog>
 {% endif %}
 <script src="/assets/viewer.js"></script>
+<script src="/assets/tag-model.js"></script>
 {% endif %}
 </body>
 </html>

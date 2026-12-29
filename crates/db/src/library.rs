@@ -315,6 +315,20 @@ impl Db {
         .await?)
     }
 
+    /// Separate per-model predictions for the image detail page.
+    pub async fn image_model_predictions(&self, id: i64) -> Result<Vec<TagDetail>> {
+        Ok(sqlx::query_as(
+            "SELECT t.id,t.name,t.category,p.source,p.score
+             FROM model_prediction p JOIN tag t ON t.id=p.tag_id
+             WHERE p.image_id=? AND NOT EXISTS
+               (SELECT 1 FROM rejected_tag r WHERE r.image_id=p.image_id AND r.tag_id=p.tag_id)
+             ORDER BY t.category,t.name,p.source",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn set_trashed(&self, id: i64, trash: bool) -> Result<bool> {
         let result = sqlx::query(
             "UPDATE image_asset SET deleted_at = CASE WHEN ? THEN datetime('now') END
