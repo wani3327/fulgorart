@@ -1,3 +1,10 @@
+//! SQLite storage for the gallery and its workers.
+//!
+//! Import and tagging leases implement the repository traits in
+//! `worker/import.rs` and `worker/tag.rs`. Gallery queries live in
+//! `library.rs`, `dashboard.rs`, and `trash.rs`. Desktop character
+//! recognition persistence lives in `recognition.rs`. Shared connection,
+//! row types, and older helpers are defined here.
 pub mod recognition;
 mod worker;
 pub type SqliteRepository = Db;
