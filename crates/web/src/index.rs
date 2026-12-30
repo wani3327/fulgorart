@@ -27,7 +27,7 @@ pub(crate) struct ImageCardView {
     height: Option<i64>,
     post_id: Option<i64>,
     /// Images grouped into this card (same post, matching the search); >1 shows
-    /// a count badge and opens the carousel on click.
+    /// a count badge.
     group_size: i64,
     blurred: bool,
     video: bool,

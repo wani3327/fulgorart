@@ -324,7 +324,7 @@ button:disabled, .action.disabled { pointer-events: none; opacity: 0.5; }
   background: var(--subtle);
   border-radius: var(--radius);
 }
-.masonry-card[data-post-id] a { touch-action: manipulation; }
+#masonry-gallery .masonry-card a { touch-action: manipulation; }
 .masonry-card a, .masonry-card img { display: block; width: 100%; height: auto; }
 .masonry-card:is(:hover, :focus-within), .sibling:is(:hover, .current) {
   outline: 2px solid var(--brand);
@@ -780,3 +780,4 @@ body:has(#carousel[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   #slides { transition: none; }
 }
+#carousel:has(#earlier[hidden]) small span { display: none; }
