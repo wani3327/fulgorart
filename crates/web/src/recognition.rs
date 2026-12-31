@@ -61,6 +61,8 @@ pub async fn original(
     // Sign on demand. A backfill must not populate the UI URL cache with every original.
     state
         .storage
+        .r2()
+        .map_err(|_| StatusCode::NOT_IMPLEMENTED)?
         .presigned_object_url(
             &fulgorart_storage::original_key(&asset.s3_key_base),
             Duration::from_secs(300),

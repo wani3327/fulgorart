@@ -137,6 +137,9 @@ fn parse_tag_query(query: &str) -> (Vec<String>, Vec<String>) {
 }
 
 pub(crate) async fn thumbnail_url(state: &AppState, asset: &ImageAssetRow) -> String {
+    if matches!(state.storage, storage::MediaStorage::Local(_)) {
+        return format!("/media/{}/thumbnail", asset.id);
+    }
     resolve_image_url(
         state,
         &storage::thumbnail_key(&asset.s3_key_base),
@@ -149,6 +152,9 @@ pub(crate) async fn thumbnail_url(state: &AppState, asset: &ImageAssetRow) -> St
 pub(crate) async fn carousel_url(state: &AppState, asset: &ImageAssetRow) -> Option<String> {
     if asset.content_type.starts_with("video/") {
         return None;
+    }
+    if matches!(state.storage, storage::MediaStorage::Local(_)) {
+        return Some(format!("/media/{}/carousel", asset.id));
     }
     Some(
         resolve_image_url(

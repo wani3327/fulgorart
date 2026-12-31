@@ -34,6 +34,8 @@ pub struct Database {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Storage {
+    pub backend: Option<String>,
+    pub path: Option<String>,
     pub bucket: Option<String>,
     pub endpoint: Option<String>,
 }

@@ -1,0 +1,26 @@
+[package]
+name = "fulgorart-android"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib","rlib"]
+
+[dependencies]
+fulgorart-engine = { path="../engine" }
+fulgorart-db = { path="../db" }
+fulgorart-core = { path="../core" }
+fulgorart-storage = { path="../storage" }
+fulgorart-ingestor = { path="../ingestor" }
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os="android")'.dependencies]
+jni = "0.22"
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+tempfile="3"
+image={version="0.25",default-features=false,features=["png"]}

@@ -23,7 +23,7 @@ use axum::{
 };
 use base64::Engine;
 use fulgorart_db::Db;
-use fulgorart_storage::{R2Client, R2Config};
+use fulgorart_storage::{MediaStorage, R2Config};
 use minijinja::{context, AutoEscape, Environment, Error, ErrorKind};
 use serde::Serialize;
 use tokio::sync::RwLock;
@@ -54,7 +54,7 @@ impl WebConfig {
 #[derive(Clone)]
 struct AppState {
     db: Db,
-    storage: R2Client,
+    storage: MediaStorage,
     config: WebConfig,
     presigned_urls: Arc<RwLock<HashMap<String, CachedPresignedUrl>>>,
 }
@@ -98,8 +98,10 @@ async fn resolve_image_url(
     }
 
     let ttl = Duration::from_secs(IMAGE_URL_TTL_SECS);
-    match state
-        .storage
+    let MediaStorage::R2(r2) = &state.storage else {
+        return String::new();
+    };
+    match r2
         .presigned_object_url(s3_key, ttl, content_type, filename)
         .await
     {
@@ -117,7 +119,7 @@ async fn resolve_image_url(
         }
         Err(error) => {
             tracing::warn!(%s3_key, ?error, "Failed to create presigned URL, falling back to object URL");
-            state.storage.object_url(s3_key)
+            r2.object_url(s3_key)
         }
     }
 }
@@ -265,10 +267,13 @@ async fn run_app() -> anyhow::Result<()> {
     fulgorart_core::logging::init("web")?;
     let config = WebConfig::from_config();
     let db = Db::connect(&fulgorart_core::config::get().database_path()).await?;
-    let storage = R2Client::new(&R2Config::from_config(
-        &fulgorart_core::config::get().storage,
-    ))
-    .await?;
+    let settings = &fulgorart_core::config::get().storage;
+    let storage = MediaStorage::open(settings, R2Config::from_config(settings)).await?;
+    db.bind_storage(&storage.location()).await?;
+    let workers = match &storage {
+        MediaStorage::Local(_) => Router::new(),
+        MediaStorage::R2(_) => rpc::routes()?,
+    };
 
     let state = AppState {
         db,
@@ -276,7 +281,7 @@ async fn run_app() -> anyhow::Result<()> {
         config: config.clone(),
         presigned_urls: Arc::new(RwLock::new(HashMap::new())),
     };
-    let app = router(state, rpc::routes()?);
+    let app = router(state, workers);
     let addr = format!("0.0.0.0:{}", config.port);
     tracing::info!("Listening on {}", addr);
 
@@ -289,6 +294,52 @@ async fn run_app() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn local_media(
+    State(state): State<AppState>,
+    Path((id, kind)): Path<(i64, String)>,
+    req: Request<axum::body::Body>,
+) -> Result<Response, StatusCode> {
+    let mut asset = state.db.image_metadata(id, false).await.map_err(internal)?;
+    if asset.is_none() {
+        asset = state.db.image_metadata(id, true).await.map_err(internal)?;
+    }
+    let (asset, _) = asset.ok_or(StatusCode::NOT_FOUND)?;
+    let (key, mime) = match kind.as_str() {
+        "original" => (
+            fulgorart_storage::original_key(&asset.s3_key_base),
+            asset.content_type.as_str(),
+        ),
+        "carousel" => (
+            fulgorart_storage::carousel_key(&asset.s3_key_base),
+            "image/webp",
+        ),
+        "thumbnail" => (
+            fulgorart_storage::thumbnail_key(&asset.s3_key_base),
+            fulgorart_storage::thumbnail_content_type(&asset.content_type),
+        ),
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let path = state
+        .storage
+        .local_path(&key)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut response = tower_http::services::ServeFile::new(path)
+        .try_call(req)
+        .await
+        .map_err(internal)?
+        .into_response();
+    if response.status().is_success() {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, mime.parse().map_err(internal)?);
+        response.headers_mut().insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            header::HeaderValue::from_static("nosniff"),
+        );
+    }
+    Ok(response)
+}
+
 fn router(state: AppState, workers: Router<AppState>) -> Router {
     ui::routes(state, workers)
 }
@@ -299,7 +350,7 @@ mod tests {
 
     pub(super) async fn test_state() -> AppState {
         let db_path = FsPath::new(":memory:");
-        let storage = R2Client::new(&R2Config {
+        let storage = fulgorart_storage::R2Client::new(&R2Config {
             bucket: "bucket".into(),
             endpoint: "https://example.invalid".into(),
             access_key_id: "id".into(),
@@ -309,7 +360,7 @@ mod tests {
         .unwrap();
         AppState {
             db: Db::connect(db_path).await.unwrap(),
-            storage,
+            storage: MediaStorage::R2(storage),
             config: WebConfig {
                 password: None,
                 port: 0,

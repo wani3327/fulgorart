@@ -24,7 +24,7 @@ impl RemoteRepository {
         )
     }
 
-    fn new(endpoint: &str, token: String, proxy: Option<&str>) -> Result<Self> {
+    pub(crate) fn new(endpoint: &str, token: String, proxy: Option<&str>) -> Result<Self> {
         let url = Url::parse(endpoint).context("invalid worker endpoint")?;
         let loopback = url.host_str().is_some_and(|h| {
             matches!(h, "localhost" | "[::1]")

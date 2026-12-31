@@ -14,7 +14,7 @@ pub(crate) use fulgorart_core::repository::{ImportAuthor, ImportPost};
 use fulgorart_core::repository::{
     ImportCheck, ImportRepository, Upload, UploadClaim, UploadRequest, RENEW_SECONDS,
 };
-use fulgorart_storage::{image_preview, Preview, R2Client};
+use fulgorart_storage::{image_preview, MediaStorage, Preview};
 use sha2::Digest;
 
 /// File imports retain only a path, and the X adapter hands over its existing buffer.
@@ -63,9 +63,9 @@ impl Original {
             return video::prepare(path).await;
         }
         let source = self.clone();
-        let mib = fulgorart_core::config::get()
-            .ingest
-            .decode_memory_mib
+        let mib = crate::session::CURRENT
+            .try_with(|s| s.config.ingest.decode_memory_mib)
+            .unwrap_or_else(|_| fulgorart_core::config::get().ingest.decode_memory_mib)
             .map_or(256, |n| u64::from(n.get()));
         let limit = mib * 1024 * 1024;
         tokio::task::spawn_blocking(move || {
@@ -89,7 +89,7 @@ pub(crate) trait MediaStore: Send + Sync {
 }
 
 #[async_trait]
-impl MediaStore for Option<R2Client> {
+impl MediaStore for Option<MediaStorage> {
     async fn upload_with_thumbnail(&self, upload: &Upload, media: Media) -> Result<()> {
         match (self, &upload.urls, media.original) {
             (Some(r2), None, Original::Bytes(bytes)) => {

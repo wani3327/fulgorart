@@ -207,7 +207,12 @@ async fn claim(
     let mime = r.content_type.clone();
     let mut result = state.db.claim_upload(r).await?;
     if let UploadClaim::Owned(ref mut upload) = result {
-        match state.storage.sign_upload(&upload.key, &mime, &sha).await {
+        match state
+            .storage
+            .r2()?
+            .sign_upload(&upload.key, &mime, &sha)
+            .await
+        {
             Ok(urls) => upload.urls = Some(urls),
             Err(error) => {
                 state.db.release_upload(upload.lease.clone()).await?;
@@ -221,7 +226,7 @@ async fn claim(
 async fn complete(State(state): State<AppState>, Payload(lease): Payload<Lease>) -> Reply<()> {
     validate_lease(&lease)?;
     if let Some((key, sha, size)) = state.db.upload_for_verification(&lease).await? {
-        state.storage.verify_upload(&key, &sha, size).await?;
+        state.storage.r2()?.verify_upload(&key, &sha, size).await?;
         // Ownership is checked again in the transaction after the HEADs.
         state.db.complete_upload(lease).await?;
     }
@@ -242,7 +247,7 @@ async fn renew(State(state): State<AppState>, Payload(lease): Payload<Lease>) ->
 
 async fn grants(state: &AppState, mut jobs: Vec<TagJob>) -> Reply<Vec<TagJob>> {
     for job in &mut jobs {
-        job.download = Some(state.storage.sign_download(&job.key).await?);
+        job.download = Some(state.storage.r2()?.sign_download(&job.key).await?);
     }
     Ok(Json(jobs))
 }

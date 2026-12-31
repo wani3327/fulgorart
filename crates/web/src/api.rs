@@ -271,13 +271,15 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, r2).await.unwrap() });
 
         let mut state = crate::tests::test_state().await;
-        state.storage = R2Client::new(&R2Config {
-            bucket: "bucket".into(),
-            endpoint,
-            access_key_id: "id".into(),
-            secret_access_key: "secret".into(),
-        })
-        .await?;
+        state.storage = fulgorart_storage::MediaStorage::R2(
+            R2Client::new(&R2Config {
+                bucket: "bucket".into(),
+                endpoint,
+                access_key_id: "id".into(),
+                secret_access_key: "secret".into(),
+            })
+            .await?,
+        );
         let db = &state.db;
         let first = db
             .insert_image_asset(None, "a", "video", None, None, None, "video/mp4", None)

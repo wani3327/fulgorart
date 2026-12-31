@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "crates/cli",
+    "crates/engine",
+    "crates/android",
     "crates/core",
     "crates/db",
     "crates/storage",

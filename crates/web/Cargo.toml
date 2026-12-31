@@ -8,6 +8,7 @@ name = "fulgorart-web"
 path = "src/main.rs"
 
 [dependencies]
+tower-http = { version="0.6",features=["fs"] }
 minijinja = { version = "2", features = ["urlencode"] }
 fulgorart-db = { path = "../db" }
 fulgorart-storage = { default-features = false, path = "../storage" }

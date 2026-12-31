@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn routes(state: AppState, workers: Router<AppState>) -> Router {
     Router::new()
+        .route("/media/:id/:kind", get(local_media))
         .route("/style.css", get(get_stylesheet))
         .route("/", get(index::get_index))
         .route("/dashboard", get(get_dashboard))

@@ -16,6 +16,10 @@ pub struct Args {
 pub async fn run(args: Args) -> Result<ExitCode> {
     let config = fulgorart_core::config::get();
     ensure!(
+        config.storage.backend.as_deref().unwrap_or("r2") == "r2",
+        "audit requires R2 storage"
+    );
+    ensure!(
         config.database.backend.as_deref().unwrap_or("sqlite") == "sqlite",
         "audit requires SQLite"
     );

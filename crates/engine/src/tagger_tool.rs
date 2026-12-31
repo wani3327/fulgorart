@@ -34,7 +34,9 @@ pub async fn run(args: crate::TagArgs) -> Result<()> {
                 json!({"key":key, "error":error.to_string()})
             }
         };
-        println!("{line}");
+        if !crate::session::emit(crate::session::Event::Prediction(line.clone())) {
+            println!("{line}");
+        }
     }
     ensure!(failures == 0, "{failures} prediction(s) failed");
     Ok(())
@@ -72,7 +74,9 @@ async fn read_input(
     if let Some(key) = input.strip_prefix("r2://") {
         ensure!(!key.is_empty(), "Expected an R2 object key");
         if storage.is_none() {
-            let config = R2Config::from_config(&fulgorart_core::config::get().storage);
+            let config = crate::session::CURRENT
+                .try_with(|s| s.r2.clone())
+                .unwrap_or_else(|_| R2Config::from_config(&fulgorart_core::config::get().storage));
             ensure!(!config.access_key_id.is_empty() && !config.secret_access_key.is_empty(),
             "r2:// inputs require FULGORART_R2_ACCESS_KEY_ID and FULGORART_R2_SECRET_ACCESS_KEY");
             *storage = Some(R2Client::new(&config).await?);
@@ -102,13 +106,13 @@ async fn read_input(
 
 // Keep the async executor available for heartbeats during loading and inference.
 async fn load() -> Result<Arc<Wd14Tagger>> {
+    let config = crate::session::CURRENT
+        .try_with(|s| fulgorart_tagger::TaggerConfig::from_config(&s.config.tagger))
+        .unwrap_or_else(|_| {
+            fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger)
+        });
     Ok(Arc::new(
-        tokio::task::spawn_blocking(|| {
-            let config =
-                fulgorart_tagger::TaggerConfig::from_config(&fulgorart_core::config::get().tagger);
-            Wd14Tagger::from_config(&config)
-        })
-        .await??,
+        tokio::task::spawn_blocking(move || Wd14Tagger::from_config(&config)).await??,
     ))
 }
 
@@ -129,7 +133,7 @@ mod queue {
     pub(super) async fn run(
         args: crate::TagArgs,
         repo: &dyn TagRepository,
-        storage: Option<&R2Client>,
+        storage: Option<&fulgorart_storage::MediaStorage>,
     ) -> Result<()> {
         let mut model = None;
         let mut batches = 0u64;
@@ -206,7 +210,7 @@ mod queue {
 
     async fn classify(
         model: &Arc<Wd14Tagger>,
-        storage: Option<&R2Client>,
+        storage: Option<&fulgorart_storage::MediaStorage>,
         job: &TagJob,
     ) -> Result<Vec<Prediction>> {
         let bytes = match &job.download {

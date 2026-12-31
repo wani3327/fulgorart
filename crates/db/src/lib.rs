@@ -278,7 +278,6 @@ impl Db {
 
     // ---- Post / Author ----
 
-
     pub async fn upsert_author_with_profile(
         &self,
         source_type: &str,
@@ -475,7 +474,6 @@ impl Db {
             .await?;
         Ok(row)
     }
-
 
     pub async fn list_image_assets(&self, page: i64, per_page: i64) -> Result<Vec<ImageAssetRow>> {
         let offset = (page - 1) * per_page;
@@ -982,5 +980,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found(only_exclude), [ids[2]]);
+    }
+}
+
+impl Db {
+    /// A database's object keys are relative to exactly one media store.
+    pub async fn bind_storage(&self, location: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let inserted = sqlx::query("INSERT OR IGNORE INTO media_store(id,location) VALUES (1,?)")
+            .bind(location)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if inserted == 1 && location.starts_with("local:") {
+            let legacy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_asset) OR EXISTS(SELECT 1 FROM pending_trash_delete)").fetch_one(&mut *tx).await?;
+            anyhow::ensure!(
+                !legacy,
+                "Existing unbound libraries use R2. Choose a new database for local media."
+            );
+        }
+        let stored: String = sqlx::query_scalar("SELECT location FROM media_store WHERE id=1")
+            .fetch_one(&mut *tx)
+            .await?;
+        anyhow::ensure!(stored == location, "Database belongs to another media store. Restore its storage settings or choose a new database.");
+        tx.commit().await?;
+        Ok(())
     }
 }
