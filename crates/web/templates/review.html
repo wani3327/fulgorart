@@ -8,13 +8,12 @@
 </head>
 <body>
 <main class="app-shell">
-  <header class="app-header">
-    <div>
-      <a href="/">← Gallery</a>
-      <h1 class="app-title">{% if references %}Character references{% else %}Review tags{% endif %}</h1>
-    </div>
+  {% set active = "Review tags" %}
+  {% include "header.html" %}
+  <div class="controls page-tools">
+    <h2 class="section-title">{% if references %}Character references{% else %}Review tags{% endif %}</h2>
     <a href="{% if references %}/review{% else %}/review?references=true{% endif %}">{% if references %}Review tags{% else %}Character references{% endif %}</a>
-  </header>
+  </div>
   <p class="muted">{% if references %}Open a single-character image to register or remove a reference. Changes take effect on the next desktop scan.{% else %}Open an image to correct a name or register a reference. Pixiv tags apply to the whole post. Scores vary by model.{% endif %}</p>
   <div class="review-grid">
   {% for item in items %}

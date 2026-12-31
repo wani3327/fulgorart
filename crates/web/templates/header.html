@@ -1,0 +1,23 @@
+<header class="app-header">
+  <h1 class="app-title"><a href="/" aria-label="FulgorArt"><span>FulgorArt</span></a></h1>
+  <nav aria-label="Library">
+    <a href="/"{% if active == "Gallery" %} aria-current="page"{% endif %} aria-label="Gallery" title="Gallery">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 19 5-5 3 3 5-6 4 4"/></svg>
+    </a>
+    <a href="/artists"{% if active == "Artists" %} aria-current="page"{% endif %} aria-label="Artists" title="Artists">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/></svg>
+    </a>
+    <a href="/tags"{% if active == "Tags" %} aria-current="page"{% endif %} aria-label="Tags" title="Tags">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h9l9 9a2 2 0 0 1 0 3l-6 6a2 2 0 0 1-3 0l-9-9Z"/><circle cx="8" cy="8" r="1.3"/></svg>
+    </a>
+    <a href="/?trash=1"{% if active == "Trash" %} aria-current="page"{% endif %} aria-label="Trash" title="Trash">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+    </a>
+    <a href="/review"{% if active == "Review tags" %} aria-current="page"{% endif %} aria-label="Review tags" title="Review tags">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="18" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1" fill="var(--paper)"/><path d="m8.5 13 2.5 2.5 5-5"/></svg>
+    </a>
+    <a href="/dashboard"{% if active == "Dashboard" %} aria-current="page"{% endif %} aria-label="Dashboard" title="Dashboard">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z"/></svg>
+    </a>
+  </nav>
+</header>

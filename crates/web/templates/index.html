@@ -8,17 +8,8 @@
 </head>
 <body data-per-page="{{ per_page }}" data-has-more="{{ has_more }}" data-suffix="{{ suffix }}">
 <main class="app-shell library">
-<header class="app-header">
-  <h1 class="app-title"><a href="/">FulgorArt</a></h1>
-  <nav class="controls" aria-label="Library">
-    <a href="/" {% if not trash %}aria-current="page"{% endif %}>Gallery</a>
-    <a href="/artists">Artists</a>
-    <a href="/tags">Tags</a>
-    <a href="/?trash=1" {% if trash %}aria-current="page"{% endif %}>Trash</a>
-    <a href="/review">Review tags</a>
-    <a href="/dashboard">Dashboard</a>
-  </nav>
-</header>
+{% set active = "Trash" if trash else "Gallery" %}
+{% include "header.html" %}
 {% if trash %}
 <div class="controls trash-header">
   <div>
@@ -116,6 +107,19 @@
 <div class="gallery-sentinel" id="gallery-sentinel"></div>
 <button id="retry" hidden>Loading failed. Retry</button>
 </main>
+<dialog id="carousel" aria-label="Post previews">
+  <div class="carousel-bar">
+    <span id="position" role="status"></span>
+    <button id="dismiss" aria-label="Close carousel" autofocus>✕</button>
+  </div>
+  <div id="slides"></div>
+  <div class="carousel-actions">
+    <button id="earlier" aria-label="Previous thumbnail">←</button>
+    <a class="action" id="details">↑ Open details</a>
+    <button id="later" aria-label="Next thumbnail">→</button>
+  </div>
+  <small><span>Swipe sideways to browse · </span>Down to close</small>
+</dialog>
 <script src="/assets/gallery.js"></script>
 </body>
 </html>

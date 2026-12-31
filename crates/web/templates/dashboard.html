@@ -8,13 +8,9 @@
 </head>
 <body>
 <main class="app-shell dashboard">
-  <header class="app-header">
-    <div>
-      <a href="/">← Back to gallery</a>
-      <h1 class="app-title">Dashboard</h1>
-    </div>
-    <a class="refresh" href="/dashboard">↻ Refresh</a>
-  </header>
+  {% set active = "Dashboard" %}
+{% include "header.html" %}
+  <div class="controls page-tools"><h2 class="section-title">Dashboard</h2><a class="refresh" href="/dashboard">↻ Refresh</a></div>
 
   {% set images = sources|map(attribute="images")|sum %}
   {% set tagged = sources|map(attribute="tagged")|sum %}

@@ -7,7 +7,7 @@ use fulgorart_storage::original_key;
 use minijinja::context;
 
 use crate::{
-    index::{cards, thumbnail_url, GalleryQuery},
+    index::{cards, carousel_url, thumbnail_url, GalleryQuery},
     internal, render_template, resolve_image_url, AppState,
 };
 
@@ -52,7 +52,8 @@ pub async fn image(
     };
     // The download URL has attachment disposition. Sign an inline URL for
     // playback separately so it cannot replace the cached download link.
-    let (playback, poster) = if asset.content_type.starts_with("video/") {
+    let poster = thumbnail_url(&state, &asset).await;
+    let playback = if asset.content_type.starts_with("video/") {
         let ttl = std::time::Duration::from_secs(crate::IMAGE_URL_TTL_SECS);
         let stream = if let Ok(r2) = state.storage.r2() {
             r2.presigned_playback_url(&original, ttl, &asset.content_type)
@@ -61,13 +62,19 @@ pub async fn image(
         } else {
             url.clone()
         };
-        (Some(stream), Some(thumbnail_url(&state, &asset).await))
+        Some(stream)
     } else {
-        (None, None)
+        None
     };
+    let carousel = carousel_url(&state, &asset).await;
     let artist = crate::artist::get(&state.db, meta.author_id).await?;
     let suggestions = state.db.suggestions(id).await.map_err(internal)?;
     let reference = state.db.reference(id).await.map_err(internal)?;
+    let model_predictions = state
+        .db
+        .image_model_predictions(id)
+        .await
+        .map_err(internal)?;
     let tags = state.db.image_tag_details(id).await.map_err(internal)?;
     let (previous, next) = state
         .db
@@ -83,7 +90,7 @@ pub async fn image(
             .await
             .map_err(internal)?;
         if images.len() > 1 {
-            siblings = cards(&state, &images, query.blur).await;
+            siblings = cards(&state, &images, query.blur, true).await;
         }
     }
     let size = asset.file_size.map(|bytes| {
@@ -98,7 +105,7 @@ pub async fn image(
     render_template(
         "image.html",
         context! {
-            id, asset, meta, artist, size, url, playback, poster, tags, suggestions, reference, siblings, previous, next,
+            id, asset, meta, artist, size, url, carousel, playback, poster, tags, model_predictions, suggestions, reference, siblings, previous, next,
             suffix => query.suffix()?,
             blurred => query.blur && meta.rating_rank != 0, trash => filter.trash,
         },
@@ -218,6 +225,33 @@ mod tests {
             )
         };
         let page = render(HeaderMap::new()).await.unwrap().0;
+        let preview = page
+            .split("id=\"original\"")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(preview
+            .split("data-fallback")
+            .next()
+            .unwrap()
+            .contains("carousel?"));
+        assert!(preview
+            .split("data-original")
+            .nth(1)
+            .unwrap()
+            .contains("original?"));
+        let slides = crate::index::get_post_cards(
+            State(state.clone()),
+            Path(post.id),
+            HeaderMap::new(),
+            Query(GalleryQuery::default()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(slides.contains("carousel?") && !slides.contains("original?"));
         assert!(page.contains("1600 × 900"));
         assert!(page.contains("&lt;untrusted&gt;"));
         assert!(!page.contains("javascript:"));

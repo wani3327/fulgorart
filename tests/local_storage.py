@@ -41,6 +41,8 @@ port = {port}
     original, = root.glob("data/files/**/original")
     thumbnail = original.with_name("thumbnail")
     assert thumbnail.read_bytes()[8:12] == b"WEBP"
+    carousel = original.with_name("carousel")
+    assert carousel.read_bytes()[8:12] == b"WEBP"
     assert original.read_bytes() == source.read_bytes()
     server = subprocess.Popen([binaries / "fulgorart-web"], env=env, cwd=root)
 
@@ -65,12 +67,13 @@ port = {port}
             raise AssertionError("Server did not start")
         page = html.unescape(request("GET", "/", 200).decode())
         assert "/media/1/thumbnail" in page, [line for line in page.splitlines() if "src=" in line]
+        assert request("GET", "/media/1/carousel", 200) == carousel.read_bytes()
         assert request("GET", "/media/1/thumbnail", 200) == thumbnail.read_bytes()
         assert request("GET", "/media/1/original", 206, Range="bytes=1-4") == png(7)[1:5]
         request("GET", "/media/1/unknown", 404)
         request("DELETE", "/api/images/1", 204)
         request("DELETE", "/api/trash", 204, "[1]", **{"Content-Type": "application/json"})
-        assert not original.exists() and not thumbnail.exists()
+        assert not original.exists() and not thumbnail.exists() and not carousel.exists()
         assert source.exists()
     finally:
         server.terminate()

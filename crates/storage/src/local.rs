@@ -1,4 +1,4 @@
-use super::{original_key, thumbnail_key, R2Client, R2Config};
+use super::{carousel_key, original_key, thumbnail_key, R2Client, R2Config};
 use anyhow::{ensure, Context, Result};
 #[cfg(feature = "preview")]
 use std::path::Path;
@@ -52,7 +52,7 @@ impl MediaStorage {
         };
         let parts: Vec<_> = key.split('/').collect();
         ensure!(
-            parts.len() == 4 && matches!(parts[3], "original" | "thumbnail"),
+            parts.len() == 4 && matches!(parts[3], "original" | "thumbnail" | "carousel"),
             "Invalid media key"
         );
         let mut path = root.clone();
@@ -100,7 +100,7 @@ impl MediaStorage {
         if let Self::R2(r) = self {
             return r.delete_media(base).await;
         }
-        for key in [original_key(base), thumbnail_key(base)] {
+        for key in [original_key(base), thumbnail_key(base), carousel_key(base)] {
             if let Err(e) = tokio::fs::remove_file(self.local_path(&key)?).await {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(e.into());
@@ -170,6 +170,7 @@ impl MediaStorage {
         digest: [u8; 32],
     ) -> Result<()> {
         let original = self.local_path(&original_key(base))?;
+        let carousel = self.local_path(&carousel_key(base))?;
         let thumbnail = self.local_path(&thumbnail_key(base))?;
         tokio::task::spawn_blocking(move || {
             use sha2::{Digest, Sha256};
@@ -189,8 +190,24 @@ impl MediaStorage {
             thumb.write_all(&preview.thumbnail)?;
             file.as_file().sync_all()?;
             thumb.as_file().sync_all()?;
-            thumb.persist_noclobber(&thumbnail)?;
+            let extra = if let Some(bytes) = preview.carousel {
+                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                tmp.write_all(&bytes)?;
+                tmp.as_file().sync_all()?;
+                Some(tmp.persist_noclobber(&carousel)?)
+            } else {
+                None
+            };
+            if let Err(e) = thumb.persist_noclobber(&thumbnail) {
+                if extra.is_some() {
+                    let _ = std::fs::remove_file(&carousel);
+                }
+                return Err(e.into());
+            }
             if let Err(e) = file.persist_noclobber(original) {
+                if extra.is_some() {
+                    let _ = std::fs::remove_file(carousel);
+                }
                 let _ = std::fs::remove_file(thumbnail);
                 return Err(e.into());
             }
@@ -228,6 +245,7 @@ mod tests {
             height: 1,
             content_type: "image/png",
             thumbnail: vec![1, 2, 3],
+            carousel: Some(vec![4]),
         };
         let data = bytes::Bytes::from_static(b"original");
         assert!(store

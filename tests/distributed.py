@@ -135,7 +135,7 @@ def run_test(bin_dir, root, store):
             assert any(r.returncode == 0 for r in attempts), [r.stderr for r in attempts]
             assert all(r.returncode == 0 or "retry later" in r.stderr for r in attempts)
             cli("import", "local", image, "--source-type", "pixiv")
-            assert len(store.writes) == 2
+            assert sorted(Path(k).name for k in store.writes) == ["carousel", "original", "thumbnail"]
             assert rows("SELECT source_type FROM post JOIN image_asset ON post.id=post_id") == [("pixiv",)]
             assert rows("SELECT status FROM tag_job") == [("uploaded",)]
 
@@ -147,7 +147,8 @@ def run_test(bin_dir, root, store):
             cli("import", "local", image)
             image.write_bytes(png(100))
             cli("import", "local", image, local=True)
-            assert len(set(store.writes)) == len(store.writes) == 7
+            # Three completed images and two previews from the rejected remote upload.
+            assert len(set(store.writes)) == len(store.writes) == 11
             assert rows("SELECT count(*) FROM tag_job WHERE status='uploaded'") == [(3,)]
             assert not (root/"unused.db").exists()
 

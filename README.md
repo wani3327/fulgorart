@@ -54,7 +54,7 @@ middleware, including byte ranges for videos. Remote worker routes require R2.
 ### Storage compatibility
 
 Omitting `storage.backend` keeps the existing R2 behavior. Set it to `"r2"`
-to select R2 explicitly. Migration 010 records the library location on first
+to select R2 explicitly. Migration 011 records the library location on first
 use, using the canonical local path or the R2 endpoint and bucket.
 Use the same location in each process. Existing libraries containing media
 must open with their original R2 settings. A different location requires a
@@ -175,7 +175,7 @@ files are absent.
 - `ingest.decode_memory_mib` sets a best-effort
   budget for image decoding, defaulting to 256 MiB. Images that exceed decoder
   limits are left in place for retry. Total process memory also includes the
-  thumbnail encoder, upload buffers, metadata and any FFmpeg processes.
+  preview encoders, upload buffers, metadata and any FFmpeg processes.
 - `tagger.batch_size` sets the queue batch size (1–100, default 20). Override it
   with `--batch-size`. Remove the older `local_batch_size`
   after copying its value to `batch_size` because it takes precedence during
@@ -405,11 +405,15 @@ docker compose run --rm -v "$PWD/media:/media:ro" cli import local /media
 
 The CLI scans folders recursively and accepts a mix of images and videos.
 Original files stay on disk. Each new item gets a SQLite record, and the CLI
-saves the original and its thumbnail to the configured store. If a file fails, the CLI continues
+saves the original and its previews to the configured store. If a file fails, the CLI continues
 with the remaining files and exits with an error.
 
 - **Images** (JPEG, PNG, GIF and WebP) get WebP thumbnails up to 480 pixels
-  wide and 1920 pixels tall, without upscaling, and enter the automatic tagging queue.
+  wide and 1920 pixels tall. The carousel and detail page use a second WebP at
+  `<key>/carousel`, up to 1280 pixels wide and 5120 pixels tall at quality 82.
+  Neither preview is upscaled. File size varies with image detail. Older items
+  fall back to thumbnails until a carousel object exists. Full screen uses the
+  original. Images enter the automatic tagging queue.
 - **Videos** (MP4, M4V, MOV, WebM, MKV, AVI, OGV, MPG, MPEG, WMV and FLV)
   get looping GIF previews from the first three seconds, at 8 frames per
   second and up to 320 pixels on the longest side. Videos use **manual tags
@@ -468,7 +472,7 @@ owns the claim, keep the input and retry later. Uploads renew every two
 minutes. After a crash, the ten-minute lease expires and a new attempt gets
 fresh object keys. The SQLite view `cleanup_candidates` lists abandoned
 key bases older than 24 hours with no current asset reference. Cleanup
-is manual. Recheck references before removing an original and its thumbnail,
+is manual. Recheck references before removing an original and its previews,
 especially after restoring backups.
 
 The metadata reader only needs `category` and `id`; everything else is optional

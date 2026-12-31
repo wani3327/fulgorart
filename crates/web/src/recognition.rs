@@ -152,7 +152,14 @@ pub async fn review(
     let next = (images.len() > 24).then(|| images[23].asset.id);
     images.truncate(24);
     let mut items = vec![];
-    for card in index::cards(&state, &images, index::cookie(&headers, "fa-blur") == "1").await {
+    for card in index::cards(
+        &state,
+        &images,
+        index::cookie(&headers, "fa-blur") == "1",
+        false,
+    )
+    .await
+    {
         let reference = state.db.reference(card.id).await.map_err(internal)?;
         let suggestions = state.db.suggestions(card.id).await.map_err(internal)?;
 

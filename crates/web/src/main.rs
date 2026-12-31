@@ -2,8 +2,9 @@ mod api;
 mod artist;
 mod index;
 mod recognition;
+mod rpc;
+mod ui;
 mod viewer;
-mod worker;
 
 use std::{
     collections::HashMap,
@@ -163,9 +164,9 @@ fn internal(error: impl std::fmt::Debug) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
+async fn template_source(name: &str) -> Result<String, minijinja::Error> {
     let path = format!("{}/templates/{}", env!("CARGO_MANIFEST_DIR"), name);
-    let source = tokio::fs::read_to_string(FsPath::new(&path))
+    tokio::fs::read_to_string(FsPath::new(&path))
         .await
         .map_err(|error| {
             Error::new(
@@ -173,8 +174,16 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
                 format!("failed to read {path:?}"),
             )
             .with_source(error)
-        })?;
+        })
+}
 
+async fn render_template(name: &str, context: impl Serialize) -> Result<String, minijinja::Error> {
+    let source = template_source(name).await?;
+    let header = if name != "index_cards.html" {
+        Some(template_source("header.html").await?)
+    } else {
+        None
+    };
     let mut environment = Environment::new();
     environment.set_auto_escape_callback(|name| {
         if name.ends_with(".html") {
@@ -194,6 +203,9 @@ async fn render_template(name: &str, context: impl Serialize) -> Result<String, 
             Error::new(ErrorKind::InvalidOperation, "Missing review controls").with_source(e)
         })?;
         environment.add_template("review_controls.html", &controls)?;
+    }
+    if let Some(header) = &header {
+        environment.add_template("header.html", header)?;
     }
     environment.add_template(name, &source)?;
     environment.get_template(name)?.render(context)
@@ -229,7 +241,10 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Html<String>, St
 }
 
 async fn get_script(Path(name): Path<String>) -> Result<impl IntoResponse, StatusCode> {
-    if !matches!(name.as_str(), "gallery.js" | "viewer.js" | "review.js") {
+    if !matches!(
+        name.as_str(),
+        "gallery.js" | "viewer.js" | "review.js" | "tag-model.js"
+    ) {
         return Err(StatusCode::NOT_FOUND);
     }
     let path = FsPath::new(env!("CARGO_MANIFEST_DIR"))
@@ -257,7 +272,7 @@ async fn run_app() -> anyhow::Result<()> {
     db.bind_storage(&storage.location()).await?;
     let workers = match &storage {
         MediaStorage::Local(_) => Router::new(),
-        MediaStorage::R2(_) => worker::routes()?,
+        MediaStorage::R2(_) => rpc::routes()?,
     };
 
     let state = AppState {
@@ -294,6 +309,10 @@ async fn local_media(
             fulgorart_storage::original_key(&asset.s3_key_base),
             asset.content_type.as_str(),
         ),
+        "carousel" => (
+            fulgorart_storage::carousel_key(&asset.s3_key_base),
+            "image/webp",
+        ),
         "thumbnail" => (
             fulgorart_storage::thumbnail_key(&asset.s3_key_base),
             fulgorart_storage::thumbnail_content_type(&asset.content_type),
@@ -322,46 +341,7 @@ async fn local_media(
 }
 
 fn router(state: AppState, workers: Router<AppState>) -> Router {
-    Router::new()
-        .route("/media/:id/:kind", get(local_media))
-        .route("/style.css", get(get_stylesheet))
-        .route("/", get(index::get_index))
-        .route("/dashboard", get(get_dashboard))
-        .route("/api/index/cards", get(index::get_index_cards))
-        .route("/api/posts/:post_id/cards", get(index::get_post_cards))
-        .route("/assets/:name", get(get_script))
-        .route("/tags", get(index::directory))
-        .route("/artists", get(index::directory))
-        .route("/image/:id", get(viewer::image))
-        .route("/review", get(recognition::review))
-        .route(
-            "/api/images/:id/reference",
-            post(recognition::set_reference).delete(recognition::remove_reference),
-        )
-        .route(
-            "/api/images/:id/suggestions/:tag",
-            post(recognition::decide),
-        )
-        .route("/api/worker/images", get(recognition::manifest))
-        .route(
-            "/api/worker/images/:id/original",
-            get(recognition::original),
-        )
-        .route("/api/worker/images/:id/results", post(recognition::results))
-        .route("/api/images", get(api::list_images))
-        .route("/api/trash", delete(api::empty_trash))
-        .route(
-            "/api/images/:id",
-            get(api::get_image).delete(api::trash_image),
-        )
-        .route("/api/images/:id/restore", post(api::restore_image))
-        .route("/api/images/:id/tags", post(api::add_tag))
-        .route("/api/images/:id/tags/:tag_id", delete(api::delete_tag))
-        .route("/api/tags", get(api::list_tags))
-        .route("/api/tags/suggest", get(api::suggest_tags))
-        .layer(middleware::from_fn_with_state(state.clone(), check_auth))
-        .merge(workers)
-        .with_state(state)
+    ui::routes(state, workers)
 }
 
 #[cfg(test)]

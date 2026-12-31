@@ -10,7 +10,8 @@
 {% if hidden %}
 <body>
 <main class="app-shell detail">
-  <a href="/">← Back to gallery</a>
+{% set active = "Trash" if trash else "Gallery" %}
+{% include "header.html" %}
   <h1>Hidden by your content limit</h1>
   <p class="app-subtitle">You can change the limit under Filters in the gallery.</p>
 </main>
@@ -26,6 +27,8 @@
   {% endfor %}
 {% endmacro %}
 <main class="app-shell detail">
+{% set active = "Trash" if trash else "Gallery" %}
+{% include "header.html" %}
   <header class="controls image-nav">
     <a id="back" href="/{{ suffix }}#resume">← Back to {{ "trash" if trash else "gallery" }}</a>
     <nav class="controls" aria-label="Search results">{{ adjacent(false) }}</nav>
@@ -46,7 +49,7 @@
         </video>
         {% else %}
         <button type="button" id="open-viewer" aria-label="{{ 'Reveal image' if blurred else 'Open full-screen viewer' }}">
-          <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
+          <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ carousel }}" data-fallback="{{ poster }}" data-original="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
           <span>{{ "Reveal image" if blurred else "Full screen" }}</span>
         </button>
         {% endif %}
@@ -57,7 +60,7 @@
         <div class="sibling-strip">
           {% for sib in siblings %}
           <a href="/image/{{ sib.id }}{{ suffix }}" class="sibling{% if sib.id == id %} current{% endif %}"{% if sib.id == id %} aria-current="page"{% endif %}>
-            <img {% if sib.blurred %}class="blurred"{% endif %} src="{{ sib.url }}" loading="lazy" alt="{{ 'Video' if sib.video else 'Image' }} {{ sib.id }}"/>
+            <img {% if sib.blurred %}class="blurred"{% endif %} {% if sib.carousel %}src="{{ sib.carousel }}" data-fallback="{{ sib.url }}"{% else %}src="{{ sib.url }}"{% endif %} loading="lazy" alt="{{ 'Video' if sib.video else 'Image' }} {{ sib.id }}"/>
           </a>
           {% endfor %}
         </div>
@@ -104,17 +107,29 @@
       </form>
       {% endif %}
     </div>
+    <label for="tag-model">Show automatic tags</label>
+    <p class="muted">This changes the tags displayed here. Gallery search uses tags from all models.</p>
+    <select id="tag-model">
+      <option value="all">All models</option>
+      <option value="wd14">WD14</option>
+      <option value="pixai">PixAI</option>
+    </select>
     <div id="tags">
     {% for tag in tags %}
       {% if loop.first or tag.category != loop.previtem.category %}
-        <h3>{{ (tag.category or "Uncategorized")|capitalize }}</h3>
+        <h3 class="tag-category">{{ (tag.category or "Uncategorized")|capitalize }}</h3>
       {% endif %}
-      <span class="tag">
+      <span class="tag" data-tag-source="{{ tag.source }}" data-tag-id="{{ tag.id }}">
         <a href="/?tag={{ tag.name|urlencode }}">{{ tag.name }}</a>
         <small>{{ tag.source|upper if tag.source == "wd14" else tag.source|capitalize }}{% if tag.score is not none %} {{ (100 * tag.score)|round(1) }}%{% endif %}</small>
         {% if not trash %}<button type="button" class="remove-tag" data-tag-id="{{ tag.id }}" aria-label="Remove {{ tag.name }}">×</button>{% endif %}
       </span>
     {% endfor %}
+    </div>
+    <div id="model-predictions" data-editable="{{ 'false' if trash else 'true' }}" hidden>
+      {% for tag in model_predictions %}
+      <span data-id="{{ tag.id }}" data-source="{{ tag.source }}" data-name="{{ tag.name }}" data-category="{{ tag.category or 'Uncategorized' }}" data-score="{{ tag.score if tag.score is not none else '' }}"></span>
+      {% endfor %}
     </div>
   </section>
   {% if not trash and not playback %}
@@ -164,6 +179,7 @@
 </dialog>
 {% endif %}
 <script src="/assets/viewer.js"></script>
+<script src="/assets/tag-model.js"></script>
 {% endif %}
 </body>
 </html>

@@ -36,7 +36,7 @@
   let nextPage = 2;
   let loading = false;
   let hasMore = document.body.dataset.hasMore === 'True';
-  const expanded = new Set();
+
 
   // Column heights in "column widths": each card adds its image's aspect
   // ratio (height / width, from the <img> width/height attributes) plus a
@@ -64,6 +64,7 @@
 
   function appendCards(container) {
     const cards = Array.from(container.children);
+    for (const card of cards) card.querySelector('a').setAttribute('aria-haspopup', 'dialog');
     const fragments = distribute(cards, columnHeights);
     cardCount += cards.length;
     leftColumn.appendChild(fragments[0]);
@@ -73,60 +74,127 @@
 
   appendCards(stream);
 
-  // A folded card stands for several images of one post (badge = count).
-  // Clicking it swaps it for all of them, in place, keeping the search.
-  async function unfold(card) {
-    if (card.dataset.unfolding) return;
-    card.dataset.unfolding = '1';
-    try {
-      const response = await fetch(`/api/posts/${card.dataset.postId}/cards${suffix}`);
-      if (!response.ok) throw new Error('Unable to open post');
-      const container = document.createElement('div');
-      container.innerHTML = await response.text();
-      const cards = Array.from(container.children);
-      if (cards.length === 0) return;
-      const columns = [leftColumn, rightColumn];
-      const coverColumn = columns.indexOf(card.parentElement);
-      const opposite = columns[1 - coverColumn];
-      const coverTop = card.getBoundingClientRect().top;
-      let anchor = opposite.firstElementChild;
-      while (anchor && anchor.getBoundingClientRect().top < coverTop) {
-        anchor = anchor.nextElementSibling;
-      }
-
-      // Start at the actual insertion points so the next image always goes
-      // into the column where it will appear first visually.
-      const width = card.getBoundingClientRect().width;
-      const gap = parseFloat(getComputedStyle(opposite).rowGap);
-      const otherTop = anchor ? anchor.getBoundingClientRect().top :
-        opposite.getBoundingClientRect().bottom + (opposite.lastElementChild ? gap : 0);
-      const heights = [0, 0];
-      heights[1 - coverColumn] = (otherTop - coverTop) / width;
-      const start = heights.slice();
-      const fragments = distribute(cards, heights, gap / width);
-
-      columnHeights[coverColumn] -= cardRatio(card) + CARD_GAP;
-      for (let i = 0; i < columns.length; i++) {
-        columnHeights[i] += heights[i] - start[i];
-      }
-      expanded.add(card.dataset.postId);
-      card.replaceWith(fragments[coverColumn]);
-      opposite.insertBefore(fragments[1 - coverColumn], anchor);
-      cardCount += cards.length - 1;
-      count.textContent = String(cardCount);
-    } catch {
-      reportFailure(() => unfold(card));
-    } finally {
-      delete card.dataset.unfolding;
+  const popup = document.getElementById('carousel');
+  const slides = document.getElementById('slides');
+  const position = document.getElementById('position');
+  const details = document.getElementById('details');
+  const earlier = document.getElementById('earlier');
+  const later = document.getElementById('later');
+  slides.addEventListener('error', event => {
+    const img = event.target;
+    if (img.dataset.fallback) {
+      img.src = img.dataset.fallback;
+      delete img.dataset.fallback;
     }
+  }, true);
+  let index = 0;
+  let request;
+  let drag;
+  let moved = false;
+
+  function select(next) {
+    const total = slides.childElementCount;
+    if (!total) return;
+    slides.children[index]?.setAttribute('inert', '');
+    index = Math.max(0, Math.min(next, total - 1));
+    const current = slides.children[index];
+    current.removeAttribute('inert');
+    slides.style.transform = 'translateX(' + (-100 * index) + '%)';
+    position.textContent = (index + 1) + ' / ' + total;
+    earlier.hidden = later.hidden = total === 1;
+    earlier.disabled = index === 0;
+    later.disabled = index === total - 1;
+    details.href = current.querySelector('a').href;
   }
 
-  gallery.addEventListener('click', (event) => {
-    const card = event.target.closest('.masonry-card.folded');
-    if (!card) return;
-    event.preventDefault(); // unfold instead of opening the cover image
-    unfold(card);
+  gallery.addEventListener('click', async event => {
+    const card = event.target.closest('.masonry-card');
+    if (!card || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const controller = new AbortController();
+    request = controller;
+    index = 0;
+    slides.style.transform = '';
+    position.textContent = 'Loading…';
+    earlier.hidden = later.hidden = true;
+    details.href = card.querySelector('a').href;
+    popup.showModal();
+    // A single search result can still belong to a larger post.
+    if (!card.dataset.postId) {
+      const slide = card.cloneNode(true);
+      slide.querySelector('a').removeAttribute('aria-haspopup');
+      slides.append(slide);
+      select(0);
+      return;
+    }
+    try {
+      const response = await fetch('/api/posts/' + card.dataset.postId + '/cards' + suffix,
+        { signal: controller.signal });
+      if (!response.ok) throw new Error();
+      const html = await response.text();
+      if (controller.signal.aborted) return;
+      slides.innerHTML = html;
+      if (!slides.childElementCount) throw new Error();
+      for (const slide of slides.children) slide.inert = true;
+      select(0);
+    } catch {
+      if (!controller.signal.aborted) position.textContent = 'Previews unavailable';
+    }
   });
+
+  popup.onclose = () => {
+    request.abort();
+    slides.replaceChildren();
+    drag = null;
+    moved = false;
+  };
+  document.getElementById('dismiss').onclick = () => popup.close();
+  earlier.onclick = () => select(index - 1);
+  later.onclick = () => select(index + 1);
+  popup.onkeydown = event => {
+    if (event.key === 'ArrowLeft') select(index - 1);
+    else if (event.key === 'ArrowRight') select(index + 1);
+    else if (event.key === 'ArrowUp') details.click();
+    else if (event.key === 'ArrowDown') popup.close();
+    else return;
+    event.preventDefault();
+  };
+
+  // Capture on the pressed element so a tap still activates its link or button.
+  popup.ondragstart = event => event.preventDefault();
+  popup.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    moved = false;
+    drag = event;
+    event.target.setPointerCapture(event.pointerId);
+  };
+  popup.onpointermove = event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.clientX;
+    const dy = event.clientY - drag.clientY;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8 && !moved) return;
+    moved = true;
+    slides.style.transition = 'none';
+    slides.style.translate = Math.abs(dx) > Math.abs(dy) ? dx + 'px' : '0 ' + dy + 'px';
+  };
+  popup.onpointercancel = popup.onpointerup = event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.clientX;
+    const dy = event.clientY - drag.clientY;
+    drag = null;
+    slides.style.transition = slides.style.translate = '';
+    if (event.type === 'pointercancel' || Math.max(Math.abs(dx), Math.abs(dy)) < 42) return;
+    moved = true;
+    if (Math.abs(dx) > Math.abs(dy)) select(index + (dx < 0 ? 1 : -1));
+    else if (dy > 0) popup.close();
+    else details.click();
+  };
+  popup.addEventListener('click', event => {
+    if (moved && event.detail) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
 
   const observer = new IntersectionObserver((entries) => {
     if (entries.some((entry) => entry.isIntersecting)) {
@@ -172,7 +240,7 @@
   history.scrollRestoration = 'manual';
   function remember() {
     const snapshot = {
-      nextPage, expanded: Array.from(expanded), top: scrollY, panel: !panel.hidden
+      nextPage, top: scrollY, panel: !panel.hidden
     };
     history.replaceState(snapshot, '');
     try { sessionStorage.setItem(storageKey, JSON.stringify(snapshot)); } catch {}
@@ -181,7 +249,6 @@
   window.addEventListener('pageshow', event => {
     // A cached gallery can contain items just deleted, restored, or filtered out.
     if (event.persisted) {
-      try { sessionStorage.setItem('gallery-back-reload', '1'); } catch {}
       location.reload();
     }
   });
@@ -193,23 +260,13 @@
       history.replaceState(saved, '', location.pathname + location.search);
     }
     const navigation = performance.getEntriesByType('navigation')[0];
-    let backReload = false;
-    try {
-      backReload = sessionStorage.getItem('gallery-back-reload') === '1';
-      sessionStorage.removeItem('gallery-back-reload');
-    } catch {}
     if (navigation?.type === 'reload' && !saved) {
       try { saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch {}
     }
-    const restoreExpanded = navigation?.type !== 'reload' || backReload;
     if (saved) {
       showFilters(saved.panel);
       while (nextPage < saved.nextPage && hasMore) {
         if (!await loadMore()) break;
-      }
-      for (const post of restoreExpanded ? (saved.expanded || []) : []) {
-        const card = gallery.querySelector('.folded[data-post-id="' + CSS.escape(post) + '"]');
-        if (card) await unfold(card);
       }
       window.scrollTo(0, saved.top);
     }
