@@ -166,5 +166,6 @@ pub(super) async fn prepare(path: &Path) -> Result<Preview> {
         height,
         content_type,
         thumbnail: gif,
+        carousel: None,
     })
 }

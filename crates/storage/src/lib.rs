@@ -147,12 +147,7 @@ impl R2Client {
             Some(base64::engine::general_purpose::STANDARD.encode(digest)),
         )
         .await?;
-        self.upload(
-            &thumbnail_key(key_base),
-            preview.thumbnail,
-            thumbnail_content_type(preview.content_type),
-        )
-        .await
+        self.upload_previews(key_base, preview).await
     }
 
     /// Stream the original directly from disk, including on SDK retries.
@@ -174,6 +169,15 @@ impl R2Client {
             Some(checksum),
         )
         .await?;
+        self.upload_previews(key_base, preview).await
+    }
+
+    #[cfg(feature = "preview")]
+    async fn upload_previews(&self, key_base: &str, preview: Preview) -> Result<()> {
+        if let Some(bytes) = preview.carousel {
+            self.upload(&carousel_key(key_base), bytes, "image/webp")
+                .await?;
+        }
         self.upload(
             &thumbnail_key(key_base),
             preview.thumbnail,
@@ -182,9 +186,13 @@ impl R2Client {
         .await
     }
 
-    /// DELETE is idempotent. Retry both objects if either request failed.
+    /// DELETE is idempotent, including for assets without a carousel.
     pub async fn delete_media(&self, key_base: &str) -> Result<()> {
-        for key in [original_key(key_base), thumbnail_key(key_base)] {
+        for key in [
+            original_key(key_base),
+            thumbnail_key(key_base),
+            carousel_key(key_base),
+        ] {
             self.client
                 .delete_object()
                 .bucket(&self.bucket)
@@ -259,6 +267,11 @@ impl R2Client {
 pub fn original_key(key_base: &str) -> String {
     let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
     format!("{key_base}/original")
+}
+
+pub fn carousel_key(key_base: &str) -> String {
+    let key_base = key_base.strip_prefix("r2://").unwrap_or(key_base);
+    format!("{key_base}/carousel")
 }
 
 pub fn thumbnail_key(key_base: &str) -> String {

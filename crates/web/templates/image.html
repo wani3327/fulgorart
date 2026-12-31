@@ -49,7 +49,7 @@
         </video>
         {% else %}
         <button type="button" id="open-viewer" aria-label="{{ 'Reveal image' if blurred else 'Open full-screen viewer' }}">
-          <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
+          <img id="original" {% if blurred %}class="blurred"{% endif %} src="{{ carousel }}" data-fallback="{{ poster }}" data-original="{{ url }}" alt="{{ meta.title or ('Image #' ~ id) }}"/>
           <span>{{ "Reveal image" if blurred else "Full screen" }}</span>
         </button>
         {% endif %}
@@ -60,7 +60,7 @@
         <div class="sibling-strip">
           {% for sib in siblings %}
           <a href="/image/{{ sib.id }}{{ suffix }}" class="sibling{% if sib.id == id %} current{% endif %}"{% if sib.id == id %} aria-current="page"{% endif %}>
-            <img {% if sib.blurred %}class="blurred"{% endif %} src="{{ sib.url }}" loading="lazy" alt="{{ 'Video' if sib.video else 'Image' }} {{ sib.id }}"/>
+            <img {% if sib.blurred %}class="blurred"{% endif %} {% if sib.carousel %}src="{{ sib.carousel }}" data-fallback="{{ sib.url }}"{% else %}src="{{ sib.url }}"{% endif %} loading="lazy" alt="{{ 'Video' if sib.video else 'Image' }} {{ sib.id }}"/>
           </a>
           {% endfor %}
         </div>

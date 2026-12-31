@@ -1,4 +1,4 @@
-//! Validate the image and produce the upload thumbnail in a single decode.
+//! Validate the image and produce the upload previews in a single decode.
 
 use std::io::{BufRead, Seek};
 
@@ -6,9 +6,9 @@ use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, RgbaImage};
 use jpeg_decoder::{CodingProcess, PixelFormat};
 
-const MAX_WIDTH: u32 = 480;
-// Bound very tall strips as well as ordinary portrait and landscape thumbnails.
-const MAX_HEIGHT: u32 = 1920;
+const THUMBNAIL_WIDTH: u32 = 480;
+const CAROUSEL_WIDTH: u32 = 1280;
+const CAROUSEL_QUALITY: f32 = 82.;
 const WEBP_QUALITY: f32 = 60.;
 
 pub struct Preview {
@@ -16,11 +16,13 @@ pub struct Preview {
     pub height: u32,
     pub content_type: &'static str,
     pub thumbnail: Vec<u8>,
+    pub carousel: Option<Vec<u8>>,
 }
 
-fn size(width: u32, height: u32) -> (u32, u32) {
-    let scale = (MAX_WIDTH as f64 / width as f64)
-        .min(MAX_HEIGHT as f64 / height as f64)
+fn size(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    // Limit very tall strips to four times the target width.
+    let scale = (max_width as f64 / width as f64)
+        .min((4 * max_width) as f64 / height as f64)
         .min(1.);
     (
         (width as f64 * scale).round().max(1.) as u32,
@@ -33,19 +35,25 @@ pub fn image_preview<R: BufRead + Seek>(mut input: R, max_alloc: u64) -> Result<
         .with_guessed_format()?
         .format()
         .context("unknown image format")?;
-    let (width, height, thumbnail) = match format {
+    let (width, height, carousel) = match format {
         ImageFormat::Jpeg => jpeg(input, max_alloc)?,
         ImageFormat::Png => png_preview(input, max_alloc)?,
         _ => full_decode(input, format, max_alloc)?,
     };
-    let thumbnail = thumbnail.into_rgba8();
-    let encoder =
-        webp::Encoder::from_rgba(thumbnail.as_raw(), thumbnail.width(), thumbnail.height());
+    let (tw, th) = size(width, height, THUMBNAIL_WIDTH);
+    let thumbnail = carousel.thumbnail_exact(tw, th).into_rgba8();
+    let carousel = carousel.into_rgba8();
+    let encode = |img: &RgbaImage, quality| {
+        webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
+            .encode(quality)
+            .to_vec()
+    };
     Ok(Preview {
         width,
         height,
         content_type: format.to_mime_type(),
-        thumbnail: encoder.encode(WEBP_QUALITY).to_vec(),
+        thumbnail: encode(&thumbnail, WEBP_QUALITY),
+        carousel: Some(encode(&carousel, CAROUSEL_QUALITY)),
     })
 }
 
@@ -60,7 +68,7 @@ fn full_decode<R: BufRead + Seek>(
     reader.limits(limits);
     let decoded = reader.decode()?;
     let (w, h) = decoded.dimensions();
-    let (tw, th) = size(w, h);
+    let (tw, th) = size(w, h, CAROUSEL_WIDTH);
     Ok((w, h, decoded.thumbnail_exact(tw, th)))
 }
 
@@ -89,7 +97,7 @@ fn jpeg<R: BufRead + Seek>(mut input: R, max_alloc: u64) -> Result<(u32, u32, Dy
         input.rewind()?;
         return full_decode(input, ImageFormat::Jpeg, max_alloc);
     }
-    let (tw, th) = size(w, h);
+    let (tw, th) = size(w, h, CAROUSEL_WIDTH);
     let (sw, sh) = decoder.scale(tw as u16, th as u16)?;
     let (sw, sh) = (u32::from(sw), u32::from(sh));
     let bytes = u64::from(sw) * u64::from(sh) * info.pixel_format.pixel_bytes() as u64;
@@ -125,7 +133,7 @@ fn png_preview<R: BufRead + Seek>(
         return full_decode(input, ImageFormat::Png, max_alloc);
     }
     let (w, h) = reader.info().size();
-    let (tw, th) = size(w, h);
+    let (tw, th) = size(w, h, CAROUSEL_WIDTH);
     let channels = reader.output_color_type().0.samples();
     ensure!(
         u64::from(w) * channels as u64 * 3 <= max_alloc,
@@ -194,25 +202,31 @@ mod tests {
 
     #[test]
     fn large_png_and_jpeg_fit_below_full_frame_size() {
-        let original = DynamicImage::new_rgb8(1600, 800);
+        let original = DynamicImage::new_rgb8(3200, 1600);
         for format in [ImageFormat::Png, ImageFormat::Jpeg] {
             let mut file = encode(&original, format);
-            let preview = image_preview(&mut file, MIB).unwrap();
+            let preview = image_preview(&mut file, 4 * MIB).unwrap();
             assert_eq!((preview.width, preview.height), original.dimensions());
             assert_eq!(preview.content_type, format.to_mime_type());
             let thumbnail =
                 image::load_from_memory_with_format(&preview.thumbnail, ImageFormat::WebP).unwrap();
             assert_eq!(thumbnail.dimensions(), (480, 240));
+            let carousel = image::load_from_memory_with_format(
+                preview.carousel.as_ref().unwrap(),
+                ImageFormat::WebP,
+            )
+            .unwrap();
+            assert_eq!(carousel.dimensions(), (1280, 640));
             file.rewind().unwrap();
             let len = file.get_ref().len();
             file.get_mut().truncate(len / 2);
-            assert!(image_preview(file, MIB).is_err());
+            assert!(image_preview(file, 4 * MIB).is_err());
         }
     }
 
     #[test]
     fn png_downsampling_preserves_alpha_and_grayscale() {
-        let mut pixels = RgbaImage::new(960, 2);
+        let mut pixels = RgbaImage::new(2560, 2);
         for (x, _, color) in pixels.enumerate_pixels_mut() {
             *color = if x % 2 == 0 {
                 image::Rgba([255, 0, 0, 255])
@@ -222,8 +236,8 @@ mod tests {
         }
         let input = encode(&DynamicImage::ImageRgba8(pixels), ImageFormat::Png);
         let (_, _, thumb) = png_preview(input, MIB).unwrap();
-        assert_eq!(thumb.dimensions(), (480, 1));
-        assert_eq!(thumb.get_pixel(479, 0), image::Rgba([255, 0, 0, 128]));
+        assert_eq!(thumb.dimensions(), (1280, 1));
+        assert_eq!(thumb.get_pixel(1279, 0), image::Rgba([255, 0, 0, 128]));
 
         let gray = image::GrayAlphaImage::from_pixel(7, 3, image::LumaA([100, 36]));
         let input = encode(&DynamicImage::ImageLumaA8(gray), ImageFormat::Png);
@@ -238,8 +252,8 @@ mod tests {
         let data = encode(&original, ImageFormat::WebP);
         assert!(image_preview(data.clone(), MIB).is_err());
         assert!(image_preview(data, 16 * MIB).is_ok());
-        assert_eq!(size(1, 65535), (1, 1920));
-        assert_eq!(size(90, 60), (90, 60));
-        assert_eq!(size(65535, 1), (480, 1));
+        assert_eq!(size(1, 65535, THUMBNAIL_WIDTH), (1, 1920));
+        assert_eq!(size(90, 60, CAROUSEL_WIDTH), (90, 60));
+        assert_eq!(size(65535, 1, THUMBNAIL_WIDTH), (480, 1));
     }
 }
